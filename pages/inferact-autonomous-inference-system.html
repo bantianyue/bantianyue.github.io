@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Inferact 自主推理系统：Agent 持续调优 vLLM，Kimi K3 单卡吞吐 6 周提升 1.8 倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Inferact 自主推理系统：Agent 持续调优 vLLM，Kimi K3 单卡吞吐 6 周提升 1.8 倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://inferact.ai/news/building-autonomous-inference-system">https://inferact.ai/news/building-autonomous-inference-system</a></div>
+<h1>Inferact 自主推理系统：Agent 持续调优 vLLM，Kimi K3 单卡吞吐 6 周提升 1.8 倍（4⭐，No.153）</h1>
+<ul>
+<li>原文：Building an Autonomous Inference System，Simon Mo（Inferact，vLLM 创始团队），Inferact 博客，2026-11-18</li>
+<li>原文链接：https://inferact.ai/news/building-autonomous-inference-system</li>
+<li>收藏日期：2026-11-29</li>
+<li>星级：4⭐</li>
+<li>主题：AI Agent</li>
+<li>标签：AI Agent、推理优化、训练推理一致性</li>
+</ul>
+<h2>一句话要点</h2>
+<p>推理的问题不是缺一个更快的核，而是组合爆炸：5000 多种模型、1000 多种芯片架构、无穷无尽的负载，每个组合都要自己的调优。Inferact 的答案是把调优本身自动化——围着 vLLM 建自主推理系统，Agent 按目标自主发现调优空间、Hillclimb 写核与重写引擎、100% 影子流量验证、只把通过端到端门槛的改动推回 vLLM；M3.1 的 p50 首 token 时间 1.5 秒降到 0.8 秒，K3.1 在 GB300 上单卡吞吐 6 周提升约 1.8 倍。</p>
+<h2>为什么值得读</h2>
+<p>这是 Agent for Infra 的愿景篇，但愿景落在了两个生产案例的硬数字上：M3.1 从第 0 天起在 NVIDIA 与 AMD 上跑生产、K3.1 的 16 Agent Hillclimb 从复现问题到定位根因再到交付修复。它把“自主”拆成可执行的定义——拿到目标、自己干活、自己找反馈、朝着目标驱动自己——再把“还没抵达”说清楚：算力不够模拟从未发生过的流量，反馈回路只来自运营的部署。愿景与现状的边界划得很干净，适合当作 Agent for Infra 的路线参照。</p>
+<h2>核心结论</h2>
+<ul>
+<li>问题：推理是唯一要解决的问题；每周都有新模型架构、没有调优核的新硬件、从短聊天转向长上下文 Agent 的客户流量，每个新组合在跑好之前都需要自己的调优；模型、硬件与负载各自按自己的节奏演进，缺口代价很高，没优化的栈会丢掉吞吐与可靠性；搜索空间是 5000 多种模型、1000 多种芯片架构，再加上无穷无尽的负载，组合爆炸没法靠蛮力解决。</li>
+<li>定义：自主推理系统（AIS）围着 vLLM 建，自主即自己运转——拿到目标、朝着目标干活、主动找反馈，不用任何人告诉它下一步具体做什么；实际运转中它看生产负载或被授权观察的负载、从社区分享的内容里学习，适应新模型与新硬件及客户负载的变化，演进自己的代码与自己的大脑（每次决策背后积累的知识与工程品味），朝着目标驱动自己、越过路障，对照每个负载自己的目标持续优化。</li>
+<li>一天：凌晨 3 点新开源模型预览到达，系统在有人醒来之前开始性能分析，新注意力变体没有调优核、先走通用路径、没达到延迟目标；凌晨 4 点没人下令就开始一轮 Hillclimb——一些 Agent 写 megakernel、另一些把新算子融合进已有核周围、还有一个从头重写引擎；一夜之间几个候选在孤立测试里赢了、端到端却输了，只有通过完整服务基准测试的组合往前走；早上组合按每个客户的负载需求与芯片架构上线，胜出改动合入 vLLM 上游；晚上系统回顾一天，发现多数失败候选死在同一个端到端门槛上，改写自己的 Agent 让这个检查先跑；明天继续自主改进。</li>
+<li>飞轮：生产与开源飞轮——生产上写独立引擎与优化很容易（推理任务一般可验证），但孤立收益在生产分布上不够用、也不够稳健，只有经受住线上流量考验的引擎才可信；开源上 vLLM 是优化产生复利的地方，核心引擎按可组合设计，每个版本让所有用户受益，自主系统直接受益于庞大的贡献者、学术实验室与合作伙伴社区与生态；Inferact 存在就是为了跑这个循环、把 vLLM 带上生产，分三部分：vLLM 在开源里领先并持续优化它、Inferact 围着 vLLM 建自主系统、人来定目标（质量标准与改进系统的想法需要人的品味）。</li>
+<li>案例一 MiniMax M3.1 Flash：新架构（带索引器的稀疏注意力、大规模 MoE、视觉输入、原生 DSpark 投机解码），vLLM 从第 0 天起在 NVIDIA 与 AMD 上以优化后性能跑生产服务，负载从长上下文智能体编码变到短输入长输出、再到最终检查点输出长度翻倍后的解码瓶颈；开源与生产跑同一条分支，切流前把 100% 线上 M3 流量影子到 M3.1 上，对着这份流量跑生产 Hillclimb，改动从本地门槛一路推到线上影子评估；改进每项落地时合入 vLLM 上游——p50 首 token 时间 1.5→0.8 秒，专家并行预填充路径补丁让 TTFT 降 60–70%，流水线并行预填充比张量并行多 19–46% 吞吐，每张 AMD 卡输出提升 56%；缺失的核（MSA 注意力、索引器、NVFP4 MoE）合入上游，第 0 天镜像同时发给 NVIDIA 与 AMD。</li>
+<li>案例二 Kimi K3.1 上的 Agent V：Agent V 是共享 Agent 基础设施，在 Slack 里问它、它在沙箱里完成任务，原生支持 Hillclimb；把 K3.1 接到自己的服务栈上时某些批次输出质量下降，一次 16 Agent Hillclimb 复现问题、把根因定位到一个依赖批次组成的注意力路由开关、交付修复——DeepSWE 分数 0.558→0.602（与模型参考精度持平），24 小时 Hillclimb 让 800K 上下文首 token 时间快 2.78 倍（GB300），30 小时 Hillclimb 把 p99 单 token 输出时间降低 35%，GB300 上 K3 生产单卡吞吐从 9 月中旬约 0.77M token/分钟提升到 10 月底 1.4M token/分钟（约 1.8 倍）；Agent V 主要跑在 Kimi K3 自己身上、由 vLLM 服务，约 79% 的自然会话与 53% 的全部 token 来自自己的开源权重部署。</li>
+<li>下一步：自主推理系统是北极星、尚未抵达；眼下算力稀缺，还不能把世界模拟得足够好、去测试那些从未发生过的流量下的改动（这正是 Agent V 安全改写自己所需要的），反馈回路仍然很窄（只来自运营的部署与客户、社区分享的内容）；目标是闭合回路——给 vLLM 做一键可观测、做跨合作伙伴与 vLLM 社区工作的 Agent V、建一套看到负载、适应模型与芯片、不用等人指挥就自我改进的系统；完整闭环会从端到端建起来，哪怕一开始很粗糙，预期会失败、并从中学习很多次。</li>
+</ul>
+<h2>分节</h2>
+<p>推理才是要解决的问题 / 答案：围着 vLLM 建自主推理系统 / 自主推理在实际中长什么样 / 生产中的自主推理：两个案例（MiniMax M3.1 Flash、Kimi K3.1 上的 Agent V） / 下一步。</p>
+<h2>局限</h2>
+<ul>
+<li>偏愿景阐述：作者自认“尚未抵达”，完整闭环还没跑起来；机制细节主要在两个生产案例里，系统本身的 Agent 架构、决策流程没有展开。</li>
+<li>反馈回路窄：只来自运营的部署与客户、社区分享的内容；算力不够模拟从未发生过的流量，Agent V 安全改写自己的前提还不具备。</li>
+<li>数字来自 Inferact 自己的生产部署（M3.1、K3.1 各一项），没有第三方复现；K3.1 的 1.8 倍是 6 周内多项改动的累计效果，不是单次 Hillclimb 的结果。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>自主的定义可执行化：拿到目标、自己干活、自己找反馈、朝着目标驱动自己——四个动词就是 Agent 系统的验收标准，而不是口号。</li>
+<li>影子流量是调优的信任锚：100% 线上流量影子 + 生产 Hillclimb + 从本地门槛到线上影子评估的晋升链，孤立基准赢了不算、端到端门槛过了才算。</li>
+<li>飞轮设计：生产验证（只有经受住线上流量考验的引擎才可信）与开源复利（核心引擎可组合、每个版本让所有用户受益）互相供料；上游合入是硬性纪律，每项改进落地即合入 vLLM。</li>
+<li>案例写法：每个生产案例都给出“问题复现 → 根因定位 → 修复交付 → 数字验证”的完整链条（K3.1 的 16 Agent Hillclimb），而不是只报结果数字。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
