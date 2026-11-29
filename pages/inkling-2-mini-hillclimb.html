@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>编码 Agent 爬山调 Inkling 2 Mini 推理：单卡解码 136→190.6 tok/s · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>编码 Agent 爬山调 Inkling 2 Mini 推理：单卡解码 136→190.6 tok/s</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://huggingface.co/blog/inkling-2-mini-inference-hillclimb">https://huggingface.co/blog/inkling-2-mini-inference-hillclimb</a></div>
+<h1>编码 Agent 爬山调 Inkling 2 Mini 推理：单卡解码 136→190.6 tok/s（4⭐，No.152）</h1>
+<ul>
+<li>原文：Hill-climbing Inkling 2 Mini inference on one RTX PRO 6000，Niels Rogge 等（Hugging Face），Hugging Face 博客，2026-11-25</li>
+<li>原文链接：https://huggingface.co/blog/inkling-2-mini-inference-hillclimb</li>
+<li>收藏日期：2026-11-29</li>
+<li>星级：4⭐</li>
+<li>主题：AI Agent</li>
+<li>标签：AI Agent、推理优化、GPU kernel/性能优化、训练推理一致性</li>
+</ul>
+<h2>一句话要点</h2>
+<p>不给 Agent 自由调参、只给固定爬山协议，反而调得更快：编码 Agent 按先测硬件天花板、一次只改一个变量、control→candidate→control 双对照、全部记 PLAN.md、过长上下文/并发/贪心等价门才算赢的协议，在单卡 RTX PRO 6000 上把 Inkling 2 Mini 单用户解码从 136 做到 190.6 tok/s（+40%），8 用户聚合约 570 做到 716 tok/s，达到显存带宽上限的约 95%。</p>
+<h2>为什么值得读</h2>
+<p>这是 Agent for Infra 的完整工作样本：Agent 不是被放出去自由发挥，而是被一套实验协议管住——先算天花板、一次一个变量、双对照、记台账、过验收门；46 次有效运行的台账、死胡同与测评坑全部公开。更重要的是它把“调到头了”算清楚了：190.6 tok/s 已摸到带宽上限的 95%，下一步不在参数表里，而在接受率更高的草稿模型或更少触碰专家的验证路径。这种“算清天花板再调参”的工作方式，比调参结果本身更值得复用。</p>
+<h2>核心结论</h2>
+<ul>
+<li>模型：Inkling 2 Mini 约 26B 总参数（每 token 激活 3B），多模态输入，1M token 上下文；循环 MoE 架构，24 个物理层里中间 12 层跑三遍，每个 token 过 48 层；检查点为 NVFP4 与 MXFP8 混合精度，自带 DSpark 草稿模型做投机解码；vLLM 与 SGLang 的 nightly 构建都支持，公开配方针对 B200/GB300（sm100），不覆盖 RTX PRO 6000 这类 sm120 卡。</li>
+<li>协议：推理优化技能给 Agent 固定实验协议与引擎无关的小基准脚本 bench.py——先测硬件、估算理论上限再调；一次只改一个变量，每个候选夹在两次对照运行之间，只有同时跑赢两次对照且不让其他指标退化才保留；所有运行记进 PLAN.md，包括回归与死胡同；长上下文、并发与贪心等价检查都通过才算赢。bench.py 用固定 6 个提示面板，温度 1.0、思考开启、512 输出 token，投机解码时每次重复 12 遍。</li>
+<li>基础设施适配：HF Jobs 跑算力（rtx-pro-6000 Job 与同名推理端点同 GPU，均为 2.75 美元/小时）；约 150 行驱动 jobs/driver.py 逐个启动服务器、跑不计分预热、测完关掉、每轮打印一行台账；SGLang 与 vLLM nightly 在不同机器上并行扫；CPU Jobs 读引擎源码找未文档参数（SGLang 的 SGLANG_OPT_* 环境变量、vLLM 的 speculative-config 字段）；推理端点部署时镜像摘要与参数一字不差。</li>
+<li>结果（1×RTX PRO 6000）：SGLang 无投机解码（基线）单用户 134–139 tok/s、8 用户 543–598 tok/s；vLLM 无投机解码 157.0/638 tok/s；SGLang + DSpark（8 draft）166.6 tok/s；vLLM + DSpark（7 draft）190.6/716 tok/s；已部署端点（经互联网）194.9/673 tok/s。单用户解码 136→190.6 tok/s（+40%），高于同一块 GPU 上社区 SGLang + DSpark 的 167.7 tok/s 实测；8 用户聚合约 570→716 tok/s（+26%）。</li>
+<li>提速分解：换 vLLM nightly 占 +15%（136→157 tok/s）；DSpark 7 draft 加概率采样再占 +21%（157→190.6 tok/s，四次运行 189.3、190.4、191.1、190.7）；两个内存参数让 vLLM 的 DSpark 配置在 96GB 上真正跑起来（--max-model-len 262144、--gpu-memory-utilization 0.85）。num_speculative_tokens: 7 与 draft_sample_method: "probabilistic" 均直接验证：更短 draft 数在启动时被拒（检查点固定块大小），贪心草稿采样在温度 1.0 下掉 11%。</li>
+<li>天花板：调优前测得 RTX PRO 6000 拷贝带宽 1,469 GB/s、BF16 416 TFLOPS、FP8 792 TFLOPS；每 token 过 48 层，重读约 2.7GB 注意力与稠密权重、约 2GB 路由专家（每层 128 个里取 8 个）、约 0.9GB LM head，单用户带宽上限约 256 tok/s；不投机时 vLLM 的 157 tok/s 只达上限 61%，受限于 48 次访问的核启动延迟。投机解码一次验证 8 个位置，激活各层约 40% 的专家（不投机时每 token 只读 6%），实测接受率约每步 2.3 token（温度 1.0；逐位置接受率从第一个 draft 的 0.6 降到 0.33、0.19），带宽上限降到约 201 tok/s；190.6 tok/s 已达硬件带宽约 95%。</li>
+<li>没起作用的尝试：vLLM 侧——更短 draft 长度启动被拒、贪心采样 −11%、rejection_sample_method "block" 无影响、enable_adaptive_verification 启动断言报错、draft_lm_head_quantization fp8 只支持 DeepSeek 草稿模型；SGLang 侧——更短 draft 长度启动被拒、SGLANG_ENABLE_NV_MEGA_RUNTIME_OPTIMIZATION=1 一次 +4% 后复现失败、两个 SGLANG_OPT_* 各 +2%/+1%（噪声范围内）、SGLANG_DSPARK_USE_GREEDY_DRAFT=1 掉 9%。rejection_sample_method 的 "fly" 与 "synthetic" 有意跳过，因为会改变输出分布。</li>
+<li>测评坑：Triton JIT 让第一次 4K 预填充只跑出 202 tok/s 而不是 20K（不计分预热修好）；孤儿服务器占着显存与 8000 端口（subprocess.Popen(start_new_session=True) + 等显存与端口空闲修好）；vLLM 日志末尾报 "Engine core initialization failed"，真因在 200 行之前——默认 1M token KV 缓存要 52.6 GiB、只剩 48.1 GiB 空闲，v0.34.0 默认 --gpu-memory-utilization 从 0.92 提到 1.0 后 KV 缓存占掉剩余显存、草稿模型 5 GiB 分配 OOM；引擎方差 vLLM 在 0.4% 以内、SGLang 摆动 ±4.5%，足以让一次 +4% 看起来像胜利。</li>
+<li>验证与上线：固定 vLLM nightly 镜像摘要（vllm/vllm-openai@sha256:eaa63fd6…，构建 0.34.0rc1.dev1235+gf2f9edcac）；验收门：约 50% 上下文（126,537 token）针检 3/3、TTFT 12.5 秒；约 95% 上下文（249,970 token）针检 3/3、TTFT 28.7 秒；并发浸泡 4×约 58K token 请求 4/4 成功、每次检索 3/3；贪心等价（6 个提示、温度 0）6/6 逐字节一致；固定镜像单用户解码 189.9/190.2 tok/s。一条 hf endpoints deploy 命令上线（认证访问，空闲 60 分钟后缩容到零）；线上端点实测单用户 194.9 tok/s，扣掉网络延迟后与 Job 数字一致。</li>
+</ul>
+<h2>分节</h2>
+<p>固定协议：先测天花板，一次只改一个变量 / 结果：46 次有效运行，单卡解码 136→190.6 tok/s / 为什么卡在 190 tok/s 附近 / 没起作用的尝试（vLLM、SGLang） / 测评里的坑 / 验证与上线。</p>
+<h2>局限</h2>
+<ul>
+<li>只在一块 RTX PRO 6000（sm120、96GB）上验证，结论不直接搬到 B200/GB300 或其他 sm120 卡；SGLang 与 vLLM 的配方差异（8 draft 对 7 draft）与检查点块大小绑定。</li>
+<li>190.6 tok/s 已达带宽上限约 95%，继续调参没有空间；突破要换接受率更高的草稿模型或更少触碰专家的验证路径，两者都未在这次运行里验证。</li>
+<li>温度 1.0 下的接受率（约每步 2.3 token）是这套配置的实测值，换温度、换提示分布、换长上下文比例后接受率会变，结论要重测。</li>
+<li>SGLang 一侧的 +4%/+2%/+1% 候选都在运行间噪声里被排除，说明单次运行的结论不可信，必须双对照加重复。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>固定爬山协议：先测硬件天花板、一次只改一个变量、control→candidate→control 双对照、全部记 PLAN.md、过长上下文/并发/贪心等价门才算赢；Agent 的自由度放在“找什么试”，而不是“怎么判赢”。</li>
+<li>先算天花板再调参：每 token 的显存搬运量（注意力与稠密权重、路由专家、LM head）除以实测带宽，得到单用户上限；投机解码改变显存算术（验证 8 个位置激活各层约 40% 专家），上限要重算。</li>
+<li>测评坑清单：Triton JIT 进计时请求、不计分预热要覆盖提示长度与并发；孤儿服务器要用进程组管理；vLLM 报错真因常在日志 200 行之前；引擎方差不同（vLLM 0.4% 对 SGLang ±4.5%），单次 +4% 不算赢。</li>
+<li>上线纪律：固定镜像摘要与模型版本、验收门（针检 3/3、并发浸泡、贪心逐字节一致）全过才部署；全部日志、脚本与原始台账公开，换模型时只换 configs/plan-*.json 里的候选与对照命令。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
