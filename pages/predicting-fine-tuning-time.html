@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dharma-AI 微调时长预测：FLOPs 估算 R² 仅 0.31，CatBoost 做到 0.98 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Dharma-AI 微调时长预测：FLOPs 估算 R² 仅 0.31，CatBoost 做到 0.98</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://huggingface.co/blog/Dharma-AI/predicting-fine-tuning-time">https://huggingface.co/blog/Dharma-AI/predicting-fine-tuning-time</a></div>
+<h1>Dharma-AI 微调时长预测：FLOPs 估算 R² 仅 0.31，CatBoost 做到 0.98（4⭐，No.151）</h1>
+<ul>
+<li>原文：Why your fine-tuning job takes longer than the FLOPs say，Bruno Duarte、Gabriel Pimenta de Freitas Cardoso、Isis F Carvalho、Breno de Almeida Beleza、Felipe Lima（Dharma-AI），Hugging Face 博客，2026-11-18</li>
+<li>原文链接：https://huggingface.co/blog/Dharma-AI/predicting-fine-tuning-time</li>
+<li>收藏日期：2026-11-29</li>
+<li>星级：4⭐</li>
+<li>主题：训练</li>
+<li>标签：训练、GPU kernel/性能优化、训练推理一致性</li>
+</ul>
+<h2>一句话要点</h2>
+<p>只算算力的 FLOPs 估算解释不了微调任务的真实耗时：272 次生产 SFT 运行上，FLOPs 基线 R² 只有 0.31、平均绝对误差 12.41 小时；只用派发前已知信息训一个 24 特征的 CatBoost 回归器，R² 做到 0.98、平均绝对误差 1.71 小时、中位误差 0.51 小时；特征重要性第一是评估总样本量——评估节奏与检查点策略比模型规模更决定耗时。</p>
+<h2>为什么值得读</h2>
+<p>共享集群调度的第一性问题不是算力峰值，而是“这个任务到底要跑多久”。这篇用生产数据把常识量化到底：FLOPs 公式只描述优化循环，环境搭建、评估、检查点上传、模型落盘与多租户 I/O 争用全在公式之外；更关键的是它给出了可直接抄走的解法——派发前已知的 24 个特征、把 FLOPs 估算本身当作一个输入特征、5 折交叉验证的完整对比协议；特征重要性排第一的不是参数量而是评估总量，这个结论直接改写训练配置的习惯。</p>
+<h2>核心结论</h2>
+<ul>
+<li>FLOPs 估算只算优化循环：稠密 Transformer 训练成本约 6·P·D，理论时长 T = (6·P·D)/(N_GPU·FLOPS_peak·MFU)，MFU 通常 30%–60% 且事先不知道；环境搭建、模型下载加载、分词、周期评估、检查点上传、最终模型写对象存储都不在公式里，且开销不随工作量或 GPU 数整齐缩放。</li>
+<li>数据：272 次 SFT 生产运行，H200 集群，模型最高 15B 参数，LoRA 与全量微调都有；任务跑在 1、2 或 4 卡上，取自 8 至 32 卡的 H200 池、1 至 4 个节点，与其他训练与推理负载共享基础设施；时长 1.6 至 172.4 小时，均值 23.43 小时、中位 15.29 小时；技术栈为 Hugging Face Transformers 与 Unsloth。</li>
+<li>方法：把端到端时长当有监督回归问题，只用派发前已知的配置与模型元数据作特征，预测从拿到 GPU 到任务结束的墙钟时间（排队时间除外）；派生特征包括 num_eval_data（全部评估周期处理的样本总量）、num_saves 与 num_params_saved（检查点 I/O）、单卡 token 量；FLOPs 估算（MFU 固定 0.45）本身作为特征 baseline_time 输入；对比线性回归、Ridge、XGBoost、CatBoost，18 个候选特征集筛选 + MAE 网格搜索，最终 CatBoost 用 24 个特征。</li>
+<li>结果（分层 5 折交叉验证）：FLOPs 基线 MFU 30% R² 0.31、MAE 12.41 小时；MFU 45% R² 0.18、MAE 13.01 小时；MFU 60% R² 0.01、MAE 14.62 小时；Calculon（Isaev 等，SC '23，扩展支持 LoRA、GQA、融合注意力、bfloat16、SwiGLU）R² −0.51、MAE 20.36 小时，估算只相当于实测墙钟时间中位数的 11%；线性回归 R² 0.69、MAE 7.52 小时；Ridge R² 0.73、MAE 7.23 小时；XGBoost R² 0.97、MAE 1.95 小时；CatBoost R² 0.98 ± 0.01、RMSE 3.52 ± 0.78、MAE 1.71 ± 0.33 小时。</li>
+<li>特征重要性：num_eval_data 排第一，其后是 num_trainable_params、batch_eval_size_percent、num_all_params、num_gpus*batch_train_percent，num_params_saved 紧随其后；SHAP 值一致：评估量越大，预测时间越是稳定地被往上推；可训练参数量的影响是非线性的，只在最大的模型上才变得显著；更大的 GPU 分配显示正向贡献，是因为大分配对应大任务，num_gpus 是任务规模的代理变量。</li>
+<li>误差分布：全部 272 个袋外预测，中位绝对误差 0.51 小时；80% 的预测误差在 2.20 小时以内，90% 在 4.31 小时以内；分段中位误差：1.56–5 小时段 0.30 小时（60 次）、5–10 小时段 0.18 小时（63 次）、10–30 小时段 0.73 小时（69 次）、30–60 小时段 1.06 小时（67 次）、60–175 小时段 5.19 小时（13 次）；60 小时以内中位误差约 1 小时或更低；固定 20% 留出集上，训练分区从 85% 增到 100%，MAE 从 1.63 小时降到 1.50 小时，无明显平台期。</li>
+<li>用途：预测器在任务开始之前给调度器一个可规划的时长——哪些任务一起跑、GPU 什么时候空出来、某个运行能不能赶在截止时间前完成。</li>
+</ul>
+<h2>分节</h2>
+<p>只算算力的估算 / 做法：把时长当成回归问题 / 数据：272 次生产微调 / 结果：学习模型大幅领先解析估算 / 预测器靠什么信号 / 误差有多大，错在哪 / 能拿来做什么 / 局限。</p>
+<h2>局限</h2>
+<ul>
+<li>只覆盖 SFT，没有纳入 RLHF、DPO、RLVR 这类其他训练与对齐策略。</li>
+<li>只有一种 GPU：全部运行都用 H200，拟合出的模型按这套基础设施校准，不经重新训练不应期望数值上迁移到其他代际 GPU；面向混合 GPU 池的预测器还需要算力吞吐、显存容量与带宽、互联拓扑这类硬件描述符。</li>
+<li>超长任务很少：60 小时以上的运行只有 13 次，误差在长尾处拉大（中位 5.19 小时、P90 18.51 小时），这是数据不足而非方法上限。</li>
+<li>是论文预告：完整论文尚未在 arXiv 发布，特征公式、筛选流程、搜索空间与最终超参数要等完整论文才公开。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>开销感知特征：评估总量、检查点次数与参数量、单卡 token 量这类“派发前已知”的量，是时长预测里最值钱的信号；评估节奏与检查点策略比模型规模更决定耗时，改配置习惯比换模型更见效。</li>
+<li>把解析估算当特征而不是当答案：FLOPs 估算（MFU 固定 0.45）作为 baseline_time 输入，让学习模型从算力数字出发再学修正，而不是在解析公式里继续调 MFU。</li>
+<li>对比协议：解析基线（MFU 扫 0.25–0.65）+ 更精细的解析模型（Calculon）+ 线性模型 + 梯度提升，四层对照才能说明“差距来自开销建模，而不是调参”。</li>
+<li>调度视角的评估口径：中位误差 0.51 小时、80%/90% 分位误差、按时长分段的误差表，比单一 R² 更能回答“这个预测能不能拿去排计划”。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
