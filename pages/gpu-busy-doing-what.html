@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>nvidia-smi报35%忙却在排队:每请求643MB状态拷回host,关缓存58→110 tok/s · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>nvidia-smi报35%忙却在排队:每请求643MB状态拷回host,关缓存58→110 tok/s</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://tensward.com/blog/gpu-busy-doing-what">https://tensward.com/blog/gpu-busy-doing-what</a></div>
+<h1>nvidia-smi 报 35% 忙却在排队：每请求 643 MB 状态拷回 host，关缓存 58→110 tok/s（4⭐，No.158）</h1>
+<ul>
+<li>原文：Your GPU says 35% busy. Busy doing what?，Tensward 博客，2026-11-15</li>
+<li>原文链接：https://tensward.com/blog/gpu-busy-doing-what</li>
+<li>收藏日期：2026-11-30</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：推理优化、性能诊断、KV 缓存、GPU、并行策略（推理）</li>
+</ul>
+<h2>一句话要点</h2>
+<p>把 LLM 服务放到 H100 上，16 个客户端同时指向它，nvidia-smi 显示 35% busy，吞吐每秒 58 个 token，用户等首个 token 要将近两秒。Tensward 自研的 CUPTI 注入式 census 逐个请求数清了 kernel 与拷贝：每个请求把 643 MB 对话状态从 GPU 拷回 host，占满了服务全部客户端的单线程；关掉缓存的两个 flag 后，吞吐从 58 升到 110 tok/s，busy 从 35% 升到 88%。</p>
+<h2>为什么值得读</h2>
+<p>这篇的价值在“一个百分比骗了你两次，census 把账算清”。机制层先讲透 busy 的定义：nvidia-smi 的 busy 是每个采样周期里至少有一个 kernel 在跑的时间占比，35% 只说明 65% 的时间什么都没跑，既不说为什么，也不说跑着的 kernel 用了卡的多少。诊断层用 CUPTI 注入式 census（CUDA_INJECTION64_PATH，不改引擎、不重建）逐请求统计：每个请求 643 MB 对话状态拷回 host（同提示下普通 8B 模型只拷 49 MB），根因是 llama-server 默认把提示缓存放 host 内存、给每段对话做检查点，拷贝在每次请求上都要付；采样 20 次里 16 次，服务全部客户端的那个线程都在一次内存拷贝里。验证层很诚实：两个 flag 关掉保存后吞吐 58→110 tok/s、busy 35%→88%，换新机器重跑提升 87%（第一次 89% 与 94%）；但普通 8B 模型服务回头客时，这两个 flag 反而慢约 20%，因为丢掉了提示复用。还有两个反方向的例子：L4 上 55% busy 里只有 25% 是 kernel 在跑，其余是拷权重；H100 上 vLLM 读到 95% 到 97% busy，SM 占用率却只有 8% 到 12%。census 本身也还在研究阶段：记录要花约 4% 的吞吐，旧版本上 79 次运行里 5 次崩溃，在 H100 上还没有测过开销。</p>
+<h2>核心结论</h2>
+<ul>
+<li>busy 的定义：nvidia-smi 的 busy 是每个采样周期里至少有一个 kernel 在跑的时间占比。kernel 是 GPU 执行的一小段程序，推理服务会源源不断地启动它们。35% 只说明 65% 的时间里什么都没跑；它不说为什么，也不说跑着的 kernel 用了卡的多少。</li>
+<li>census 的做法：Tensward 的 census 是一个小库，坐在推理服务里面，数 GPU 被要求干了什么：每次 kernel 启动与实际跑了多久，每次内存拷贝花了多久、搬了多少字节、往哪个方向。不用给引擎打补丁、不用重新构建：NVIDIA 的 profiling 接口 CUPTI 加环境变量 <code>CUDA_INJECTION64_PATH</code>，能把一个库加载进任何 CUDA 程序；设好它，再用第二个变量指定输出文件夹，像平常一样启动服务，census 就会一直累计；把累计值除以服务的请求数，就得到一个请求让 GPU 付出的代价。</li>
+<li>643 MB 每请求：服务是 llama.cpp，模型是 Qwen3.8-27B，混合模型：除了常规缓存，还带着 recurrent state——一段对话的运行记忆。第一份 census 报告里，每个请求都把 643 MB 从 GPU 拷回 host 内存；同样的提示下，普通 8B 模型只拷 49 MB。根因是状态保存：默认情况下 llama-server 把提示缓存放在 host 内存里，并给每段对话做检查点；这是一笔交易：现在把一段对话的状态从 GPU 上拷下来，如果这段对话回来，就加载这份拷贝，不用重新算整个提示；拷贝在每次请求上都要付，不管这段对话还会不会回来。字节数不是全部代价：拷贝大概跑在服务全部客户端的那一个线程上，保存一段对话的时候，16 个客户端都在等；采样那个线程 20 次，16 次它都在一次内存拷贝里面。</li>
+<li>关缓存：两个 flag <code>--cache-ram 0 --ctx-checkpoints 0</code> 能关掉保存。吞吐从每秒 58 个 token 升到 110 个，busy 从 35% 升到 88%。在新机器上用另外写的客户端重跑，提升是 87%，第一次是 89% 与 94%。警告：这两个 flag 也丢掉了提示复用，这是这笔交易的另一面；在普通 8B 模型服务回头客时（L4，旧版本），它们反而让速度慢了约 20%。把它们当作验证诊断的办法，不要当作配方。</li>
+<li>没变的数字：更新的 llama.cpp 版本（b12246，11 月 10 日；原来是 b11669，10 月 15 日）用默认设置跑同样的负载，快了 67% 到 75%。但每个请求拷的字节数之前是 643 MB、之后是 644 MB，拷贝还是一样大；kernel 现在 45% 的时间在跑，而不是 30%。拷贝显然是变便宜了，不是变小了。在这两个版本之间，三组合并的拉取请求改了状态的复制与存储方式；已经有用户在另外一套配置上报过状态保存很慢。这几处改动不是 Tensward 团队提交的，中间的提交也没有逐个构建过，所以是哪一处改动带来提升，只是猜测。</li>
+<li>两个反例：L4 上 llama.cpp 跑混合专家模型，部分权重留在 CPU 上，nvidia-smi 读到 55% busy；census 说 kernel 25% 的时间在跑，从 CPU 拷权重约占 30%；NVIDIA 的数据中心监控工具 DCGM 也读到 25%。这里的解读是：这个百分比把拷贝时间也算成了 busy，文档里没有这么说；这一点没有证实。反方向：H100 上用 vLLM，nvidia-smi 读到 95% 到 97% busy，而 DCGM 的 SM 占用率（<code>DCGM_FI_PROF_SM_OCCUPANCY</code>）只有 8% 到 12%；总有东西在跑，但只用了卡的一小部分；census 现在还看不到这一点，它只会说“busy”，而这里也需要它报出来。</li>
+<li>成本与局限：census 现在还是研究用的工具，不是成品。在 L4 上，记录让 llama.cpp 的吞吐掉了约 4%；在 vLLM 上，8B 模型远不到 1%，重负载下的小模型约 4%。对一个 embeddings 服务，没法证明它便宜：吞吐几乎没动，但尾延迟太吵，看不出来。在 H100 上还没有测过。所以所有的吞吐数字都来自没有加载 census 的运行；字节数与 kernel 时间数字来自同一负载、另外加载了 census 的一次运行。在旧版 llama.cpp 上跑混合模型时，第一版 census 在 79 次测试运行里 5 次让服务崩溃或挂住，在代理后面挂 4 个服务的所有运行里都出问题；在新版本上，84 次运行里一次没有，全在一张 H100、一个模型上；原因没有找到，当前版本也没有重新测过。它已经不改引擎就接上了 llama.cpp、vLLM 0.30.0、Ollama 0.40.15 与 SGLang 0.5.21，后两个只在 L4 上测过。NVIDIA 的 nsys profiler 也能报拷了多少字节，拿它核对过数字（它说 639 MB），但它需要另外开一次 trace 会话；census 在服务正常跑的时候边跑边数，拷贝就是这样先被注意到的。census 计划成为 Tensward 0.5 的一部分，还没有日期。</li>
+</ul>
+<h2>分节</h2>
+<p>百分比说明的比你想的少 / 那就自己数一数 / 每个请求 643 MB / 没变的那个数字 / 忙不等于满，忙也不等于在干活 / 它要花多少钱，还有什么做不到 / 下一步。</p>
+<h2>局限</h2>
+<ul>
+<li>0 图篇：源站全文没有任何图片，封面为信息卡（深色底 + 标题 + 三组实测数字），不是原图。</li>
+<li>诊断结论有未证实的部分：L4 上百分比把拷贝时间算成 busy 只是解读，没有证实；新版 llama.cpp 提速 67–75% 是哪一处改动带来的，只是猜测。</li>
+<li>census 本身还在研究阶段：在 H100 上没有测过记录开销；旧版本上会崩溃（79 次运行里 5 次）；SM 占用率低的那类问题现在还看不到。</li>
+<li>两个 flag 不是配方：普通 8B 模型服务回头客时，关掉缓存反而慢约 20%。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>先问 busy 的定义：nvidia-smi 的 busy 只说明“有东西在跑的时间占比”，不说为什么闲、也不说跑着的部分用了卡的多少；看到低 busy 先别加卡，先数 kernel 与拷贝。</li>
+<li>注入式 census 的做法：CUPTI + <code>CUDA_INJECTION64_PATH</code>，不改引擎、不重建，边跑边累计；累计值除以请求数，就是一个请求的 GPU 代价；吞吐数字与字节数字要分开跑（加载 census 的运行只取字节与 kernel 时间）。</li>
+<li>状态保存的账要按请求算：提示缓存放 host、每段对话做检查点，拷贝在每次请求上都要付，不管对话还会不会回来；混合模型（带 recurrent state）的对话状态一次几百 MB，普通 8B 模型只有 49 MB。</li>
+<li>关缓存之前先验证：两个 flag 是诊断工具，不是配方；回头客多的服务关掉提示复用会更慢。</li>
+<li>高 busy 也要看 SM 占用率：95% busy 配 8% 占用率，说明总有东西在跑、但只用了卡的一小部分；只看 busy 会在两个方向上都被骗。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
