@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>循环Transformer的KV缓存困境:4次循环48GiB,共享与压缩两路压回去 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>循环Transformer的KV缓存困境:4次循环48GiB,共享与压缩两路压回去</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/i/article/2124971469323337728">https://x.com/i/article/2124971469323337728</a></div>
+<h1>循环 Transformer 的 KV 缓存困境：4 次循环 48 GiB，共享与压缩两路压回去（4⭐，No.157）</h1>
+<ul>
+<li>原文：Looped Transformer と KV キャッシュ｜効果・増え方・共有・圧縮と量子化，myamada_tw（KT），X Article，2026-11-23</li>
+<li>原文链接：https://x.com/i/article/2124971469323337728</li>
+<li>收藏日期：2026-11-30</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：推理优化、KV 缓存、循环 Transformer、量化、并行策略（推理）</li>
+</ul>
+<h2>一句话要点</h2>
+<p>循环 Transformer 把同一个 block 走 R 遍：权重只存一份，参数不增加；但每遍的 KV 各不相同，缓存按循环次数成倍增加——4 循环的 Ouro-2.6B 在 32K token 下 KV 缓存 48 GiB，Llama-3.1-8B 只有 4 GiB。压回去有两条路：循环间共享 KV（留哪一轮、提示侧还是生成侧、是否从预训练起共享，结果差别很大），或者利用循环间 KV 很相似做压缩与量化（FlashLoop 最多 6 倍、ResidualQuant 理论减 80.7%、LoopVQ 每元素 0.5 bit、Looped Latent Attention 21.3 倍）。</p>
+<h2>为什么值得读</h2>
+<p>这篇的价值在“一张图把账算清 + 两条路的代价表”。机制层讲清了为什么权重共享省不下 KV：每遍进入 block 的状态不同，KV 每遍都不同，公式是 <code>KV 缓存大小 ＝ 2 × 循环层数 × 保留循环数 R × token 数 × KV 维度 × 每元素字节数</code>，48 GiB 对 4 GiB 是按公式算出的理论值，与 FlashLoop 论文的值一致。共享层给了 12 种办法的对照表：只留最后一轮基本不掉点（GSM8K 78.92→78.85），只留最初一轮直接崩掉（18.73），从预训练起共享反而质量上升——同一个“共享”，留哪一轮、什么时候开始共享，结果天差地别。压缩层抓住了循环间 KV 很相似这个可压缩的余地，五条观察（动态范围 12.6→2.0、通道动态范围相似、低秩性、跨循环相似度高、动态范围随循环变宽）各对一个办法。还有两处诚实的打折扣：按学习计算量对齐，4 次循环只值约 1.9 个新 block；按延迟对齐，4 循环 Ouro-2.6B 读 32K 提示要 27 秒，Llama-3.1-8B 是 3 秒。数字均为各论文作者报告，没有重新复现；评价多在 1.4B–3.5B 的小模型上。</p>
+<h2>核心结论</h2>
+<ul>
+<li>机制：循环 Transformer 把同一个 block（或一组 block）反复走、每走一遍更新一次隐藏状态；从第 2 遍起用同样的权重，计算量和加 block 一样增加，权重不增加。Ouro 把 24 层（1.4B）或 48 层（2.6B）整体走 4 遍；Huginn 只反复走前段与输出侧之间的芯块，训练时平均走了 32 遍。叫法很多：Universal Transformer、recurrent depth、Looped Language Model、LoopLM、recursive transformer；就层权重共享这一点，ALBERT 也算同类。循环次数可以固定（Nanbeige4.2-3B 走 2 遍）、推理时改变（Huginn、Dory）、按 token 改变（按位置停止、MoR 路由器、Ouro 提前结束）。</li>
+<li>效果：Saunshi 等人主张推理中的很多问题需要很大的深度，但不一定需要很多参数；Ouro 报告循环的优势不是知识容量变大，而是运用知识的能力更强。按参数量对齐：Ouro 1.4B、2.6B 追平最大 12B 级模型；k 层走 L 遍约等于不循环的 kL 层；1.4B 在数学与阅读上接近 3.9B 密模型；1.3B 达到 2 倍大 Transformer 最多 87.5% 的质量；Dory1.0-4B 循环 2 次以上超过 Qwen3.5-9B 与 Gemma 4 12B。打折扣：Iso-Depth 测得 φ=0.46，r=4 时约合 1.9 个新 block；410M 循环模型与不循环的 580M 相当，但学习费用相当于 1B 的模型。PLT 说延迟对齐下朴素 loop transformer 本来就没有优势。Huginn-3.5B 的潜在思考链证据有限、加重复次数提升很小。Ouro 在 8 次重复时损失骤升与梯度振荡；性能在学过的深度（4 次）达到顶峰，5–8 次反而下降。循环次数因 token 而异时 vLLM 这类标准批处理没法处理；Ouro 的强化学习没能超过 SFT。</li>
+<li>KV 增长：逐词生成时模型把前面词的 key 与 value 存下来重复使用。权重相同，但第 2 遍进入 block 的状态和第 1 遍不一样，KV 每遍都不同。Raschka 的例子：22 个 block 走 2 遍的堆叠，需要的 KV 和 44 个不同 block 的普通 Transformer 一样多。公式是 <code>KV 缓存大小 ＝ 2（K 与 V）× 循环的层数 × 保留的循环数 R × token 数 × KV 维度 × 每元素字节数</code>。实例：4 循环 Ouro-2.6B、32K token、BF16 全部保留 48 GiB；只共享最初一轮 + 窗口 64 是 12.1 GiB；只留最后一轮 12.0 GiB；全部保留、4 bit 12.0 GiB；全部保留、0.5 bit 1.5 GiB；对照 Llama-3.1-8B 4.0 GiB。不循环的层不增加：Huginn 前段与后段只走 1 遍，这部分 KV 不随循环次数增加；MELT 的实验说只把最后几层的 KV 压缩掉，反而比把循环里全部层的 KV 压缩掉效果更好。中途退出会让 KV 缺失：每 token 重复次数不同时，MoR 只对同一深度退出的 token 做批处理，但处理不彻底；提前结束的 token 的 KV 没法保存，重新生成时要重新计算。速度也变慢：Ouro-2.6B 读 32K 提示 27 秒，Llama-3.1-8B 3 秒；提示长度 1,000 左右时生成速度会追上并超过 AR 模型。</li>
+<li>共享：第一条路是把 4 遍的 KV 缩成 1 遍的量。全部保留时 KV = R × n；共享最初一轮 + 窗口时 KV ≈ n + (R−1) × w（w 是窗口宽，PLT 为 64）；只留最后一轮时 KV = n。效果因模型与用法而异：只留最后一轮，Ouro 生成侧 GSM8K 78.92→78.85、MATH-500 82.40→80.40，Dory 说精度提升的大半留下来了；取 4 遍平均，GSM8K 78.73、MATH-500 78.52；只留最初一轮，GSM8K 18.73、MATH-500 8.43，直接崩掉；提示侧复用同一份 KV，GSM8K 掉 10 点以上；Huginn 按 i mod k 复用 k 个框，无需重训可用（MTBench 5.86）；PLT 共享第一轮 + 直近 64，只共享掉 3.4 点、加窗口恢复；MoR 按递归进度缓存，注意计算量也降，共享第一次递归在 expert-choice 下大跌；LPT 从预训练起共享，上下文内存减 76–79%、质量反而上升；MELT 用门控更新共享缓存，Ouro 轻量后训练后恢复原性能；Looped CED 跨层跨轮共享，552B 走 8 轮、KV 压到 36.8 分之 1。</li>
+<li>压缩与量化：第二条路利用循环间 KV 很相似。FlashLoop（2026-09）：稀疏化 + 差分量化，去掉细小成分、只存相邻循环之间的差分，最多压到 1/6，预测器从 KV 里自然得到、不需要学习；4 循环 Ouro-2.6B、32K token 时 KV 从 48 GiB 压到 8 GiB，与 Llama-3.1-8B（4 GiB）同量级。ResidualQuant：标量量化，先把 KV 旋转一下（让数值更均匀），再用 INT4/INT2 混合精度存差分，学习旋转矩阵只用约 1M 参数，理论上减 80.7%。LoopVQ：向量量化，多循环通道汇总编码成一个码本编号，只存编号，每元素 0.5 bit，SGLang 已有实现。LoopKV：按格子选精度与共享，每格选 4/2 bit 量化或直接复用最后一轮，vLLM 已有实现；Ouro-2.6B 上比 KIVI-4 少 35%，精度反而更高（GSM8K 84.2 对 81.8，MATH-500 78.2 对 75.4）。Looped Latent Attention：低秩潜在，4 轮 KV 向量压成一维潜在只存潜在，读取时还原，压缩 21.3 倍；缺点是学习成本高，要做 SVD 再蒸馏。误差分析：Where KV-Cache Error Lives 把各循环 KV 误差分解到通道上，发现误差主要来自少数几个通道；2 bit 量化时误差最大，把误差最大的几个通道精度提高，GSM8K 从 78.73 恢复到 84.2。</li>
+<li>尚未证实：GPT-6 Astra 是不是用了循环 Transformer，报道没有得到证实；Huginn 的 32 次循环 KV 缓存实际有多大，没有公开的数字。</li>
+</ul>
+<h2>分节</h2>
+<p>循环 Transformer 是什么 / 为什么现在火起来 / 机制：同一组权重反复走（叫法各不相同、循环次数怎么定） / 效果到底有多大（打折扣的地方） / KV 缓存会发生什么变化（实例：48 GiB 与 4 GiB、不循环的层不增加、中途退出会让 KV 缺失、速度也会变慢） / 压回去的办法 1：循环间共享（共享会不会掉性能，论文之间说法不一） / 压回去的办法 2：压缩与量化（FlashLoop、ResidualQuant、LoopVQ、LoopKV、Looped Latent Attention、Where KV-Cache Error Lives） / 总结（尚未证实的事）。</p>
+<h2>局限</h2>
+<ul>
+<li>数字均为各论文作者报告，没有重新复现；评价多在 1.4B–3.5B 的小模型上，放到更大模型上会怎样，还要看后续测量。</li>
+<li>共享的效果论文之间说法不一：只留最后一轮在 Ouro 生成侧基本不掉点，在别的模型与用法下未必成立；从预训练起共享与事后共享是两回事，不能直接类比。</li>
+<li>压缩数字的口径不一：FlashLoop 的 6 倍、ResidualQuant 的理论 80.7%、LoopVQ 的 0.5 bit、Looped Latent Attention 的 21.3 倍，各自的评价模型与基线不同，不能直接排大小。</li>
+<li>GPT-6 Astra 用 looped 的说法未证实；Huginn 32 循环的 KV 实际量没有公开数字。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>权重共享省不下 KV：每遍进入 block 的状态不同，KV 每遍都不同；算 KV 账先看公式 <code>2 × 循环层数 × 保留循环数 R × token 数 × KV 维度 × 每元素字节数</code>，再看留哪几轮。</li>
+<li>共享先问三个问题：留哪一轮（最后一轮稳、最初一轮崩）、提示侧还是生成侧（提示侧复用掉 10 点以上）、事后共享还是从预训练起共享（LPT 证明从预训练起共享能反升质量）。</li>
+<li>压缩的抓手是循环间 KV 很相似：动态范围、通道相似性、低秩性、跨循环相似度、随循环变宽的分布，各对一个办法；误差集中在少数通道，提高这几个通道的精度能把分数捡回来。</li>
+<li>对齐条件决定结论：参数量对齐看 4 循环追平 12B，学习计算量对齐只值 1.9 个新 block，延迟对齐下朴素 loop transformer 本来就没有优势；报效果先报对齐条件。</li>
+<li>实现已有现成入口：LoopVQ 在 SGLang、LoopKV 在 vLLM；部署前先确认框架是否支持按循环共享或压缩的 KV 路径。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
