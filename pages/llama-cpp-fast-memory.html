@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>llama.cpp 双行取数提速 H100 解码：28 行改动，18 个模型快 3–18% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>llama.cpp 双行取数提速 H100 解码：28 行改动，18 个模型快 3–18%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://tensward.com/blog/llama-cpp-fast-memory">https://tensward.com/blog/llama-cpp-fast-memory</a></div>
+<h1>llama.cpp 双行取数提速 H100 解码：28 行改动，18 个模型快 3–18%（4⭐，No.154）</h1>
+<ul>
+<li>原文：Making llama.cpp generate faster on fast-memory GPUs，Tensward，Tensward 博客，2026-11-22</li>
+<li>原文链接：https://tensward.com/blog/llama-cpp-fast-memory</li>
+<li>收藏日期：2026-11-30</li>
+<li>星级：4⭐</li>
+<li>主题：GPU kernel/性能优化</li>
+<li>标签：GPU kernel/性能优化、推理优化、LLM 推理</li>
+</ul>
+<h2>一句话要点</h2>
+<p>llama.cpp 在 H100 上生成文本时，读权重的步骤只跑到约 1.5 TB/s，不到 3.1 TB/s 显存带宽的一半：每组 GPU 线程一次只取权重矩阵的一行，在途的读取请求太少，快显存一直在等。把 mmvq.cu 里每组一次取的行数从 1 行改成 2 行、再提前预取，28 行改动让 18 个模型单 token 生成快 3.2–18.5%，输出逐位一致。</p>
+<h2>为什么值得读</h2>
+<p>这是一次教科书级的“带宽没被要满”诊断：瓶颈不在算力、不在核的写法，而在并发读请求的数量——单 token 生成是典型的权重读取 bound 场景，H100 的 3.1 TB/s 显存只被用到一半。修复借用的是 llama.cpp 自己已有的做法（多 token 批处理与 Jetson Orin 上早已双行取数），28 行、数学一字未动、输出逐位一致，连 L4 与 8 并发无变化的边界都测了。更值得留意的是诚实的一面：27B 模型只从 11.5 降到 10.5 ms，离 4.9 ms 理论下限还远，消费级快显存卡也没测——一篇短博客把“改了什么、快了多少、还差多少”一次讲清。</p>
+<h2>核心结论</h2>
+<ul>
+<li>瓶颈：生成文本时几乎全部时间都花在从 GPU 显存读模型权重上。大多数卡上这一步能跑满显存带宽；H100 上显存能读约 3.1 TB/s，这一步实际只拉到约 1.5 TB/s，GPU 在等自己。</li>
+<li>根因：代码每次只给每组 GPU 线程分配权重矩阵的一行。在显存很快的卡上，一次要的数据不够多，不足以让显存保持忙碌：显存本可以给更多，但还没人向它要。</li>
+<li>已有先例：llama.cpp 在别处已经用了这个修复：一次处理 2 到 8 个 token 时，以及在 Jetson Orin 板子上，每组一次取两行。这次把同样的做法用到了正常的单 token 生成上。</li>
+<li>改动：一个文件（ggml/src/ggml-cuda/mmvq.cu）里的两处小改动，共 28 行：每组线程一次取两行而不是一行，适用于所有权重格式（例外是大型 8 位矩阵，两行反而稍慢）；每组线程在开始计算前，提前发出自己那行权重的读取请求。数学本身没有变：每一行仍由同样的线程、按同样的顺序加起来，输出完全相同，逐位一致。</li>
+<li>数据：一块 H100，18 个模型，每个测两轮，其中 5 个在第二台机器上重复测了一遍。全部变快：gemma-3-1b Q8_0 快 18.5%（2.120→1.728 ms/token）、Phi-3.5-mini Q8_0 快 16.3%、Qwen3-32B Q4_K_M 快 14.8%，最低 Qwen3-14B Q6_K 也快 3.2%（6.944→6.722 ms/token）；Inkling-2-Mini IQ4_NL 快 5.2%，Qwen3.8-27B UD-Q4_K_M 快 9.3%。</li>
+<li>边界：没有模型在任何一轮里变慢；18 个模型的输出与未打补丁的版本完全一致（每个被检查位置上，所选 token 与前 8 个备选 token 的概率都一致）；显存较慢的卡（L4，一个模型）上没有变化，说明它在没有帮助的地方也无害；8 个请求并发时没有变化，那条路径本来就用两行。</li>
+<li>未解决：这只补上了一部分差距。27B 模型上，光读权重一项的理论下限约 4.9 ms/token；实测从 11.5 降到了 10.5。消费级快显存卡（RTX 4090/5090）还没测过，它们走同一条代码路径，是最值得测的情况。</li>
+</ul>
+<h2>分节</h2>
+<p>问题：读权重跑不满显存带宽 / 思路：一次取一行，要的数据不够多 / 改了什么：一个文件里的两处小改动 / 数据：18 个模型全部变快 / 还没解决：只补上了一部分差距。</p>
+<h2>局限</h2>
+<ul>
+<li>只在一块 H100 上验证，结论不直接搬到其他快显存卡；消费级卡（RTX 4090/5090）还没测，虽然走同一条代码路径，仍需实测确认。</li>
+<li>27B 模型离理论下限还远（10.5 ms 对 4.9 ms），双行取数只补上了一部分差距，剩下的瓶颈不在这篇的改动范围内。</li>
+<li>大型 8 位矩阵是例外：两行反而稍慢，改动里为此留了例外分支，照搬时不能无条件双行。</li>
+<li>8 并发路径本来就用两行，改动对它没有增量收益；多 token 批处理场景同样已有双行做法，收益只在单 token 生成路径上。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>诊断范式：先算理论带宽上限，再测实际读取速度——“只用到一半带宽”直接把问题定位到读请求并发度，而不是核的算术强度。</li>
+<li>借用已有做法：多 token 批处理与 Jetson Orin 上早已验证的双行取数，是现成的修复模板；新场景先找代码库里有没有同类解法，比从头设计更稳。</li>
+<li>小改动、大验证面：28 行改动配 18 个模型×两轮×第二台机器复测，外加输出逐位一致、L4 无变化、8 并发无变化三条边界，改动越小，越要把“没变坏”的证据测全。</li>
+<li>预取与取数宽度是组合拳：只加宽不预取、只预取不加宽都可能只拿到一半收益；两处改动要一起上，数学不变是输出一致的前提。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
