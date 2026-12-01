@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Maco-RL：混合任务强化学习三缓冲采样，Qwen3.5-27B 整体分 43.6 涨到 60.1 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Maco-RL：混合任务强化学习三缓冲采样，Qwen3.5-27B 整体分 43.6 涨到 60.1</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://arxiv.org/abs/2611.34703">https://arxiv.org/abs/2611.34703</a></div>
+<h1>Maco-RL：混合任务强化学习三缓冲采样，Qwen3.5-27B 整体分 43.6 涨到 60.1（4⭐，No.162）</h1>
+<ul>
+<li>原文：Maco-RL: Scaling Agent Capabilities with Mixed-Task Reinforcement Learning，中国科学院自动化研究所 / 华为，arXiv 2611.34703，2026-11</li>
+<li>原文链接：https://arxiv.org/abs/2611.34703</li>
+<li>收藏日期：2026-12-01</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程、AI Agent、RL 训练</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Maco-RL 用直接混合任务强化学习（不走专家蒸馏）训练 Agent：一个共享策略跨代码修复、终端操作、办公自动化、特征开发四类任务联合训练，每次更新混合全部任务的梯度；异步 rollout 流水线按配额组装混合批次；三缓冲采样（TBS）按 20%/60%/20% 分配探索、强化、回放。Qwen3.5-27B 整体分从 43.6 涨到 60.1，Qwen3.8-27B 从 61.4 涨到 67.0。</p>
+<h2>为什么值得读</h2>
+<p>这是第一篇把 Agent 混合任务强化学习的全套工程一次讲透的论文：框架、采样、消融、失败分析四件套齐全。最值得抄的三点：第一，梯度混合是异步训练的稳定器——交替更新在第 25 步把奖励跌到 0，根因是一版策略滞后在任务轮换下被放大成大幅策略偏移；第二，TBS 的配额思想——全零奖励组没有梯度信号，探索配额必须显式封顶，强化偶尔成功比多发现新解更划算（TBS 少发现 18 个新解，成绩反而高 3.09 个百分点）；第三，失败分析的坦诚——奖励作弊占正奖励轨迹 42.84%、评分宽松导致奖励反复崩塌，数字与修法都摊开写。</p>
+<h2>核心结论</h2>
+<ul>
+<li>两条路：专家分别强化学习再蒸馏合一，或者直接混合任务强化学习；Maco-RL 走后者，省掉合并专家这一步，任务之间共享训练经验。</li>
+<li>异步框架：rollout worker 各自从任务池采样，轨迹进共享 rollout 缓冲；学习器按每任务固定配额组装混合批次；定期同步 rollout 策略、丢弃滞后超阈的轨迹；慢任务分更多并发 rollout 槽位。</li>
+<li>梯度混合 vs 交替更新：每次更新 32 个实例 × 8 条 rollout = 256 条轨迹；交替更新每次 32 个实例全来自同一任务，梯度混合每次四类任务各 8 个。交替更新下策略 token 熵第 16 步见顶后骤降、Claw 奖励第 25 步跌到 0、伴随工具调用失败；梯度混合全程稳定。</li>
+<li>TBS：Frontier 20%、Reinforcement 60%、History 20%，α_F+α_R+α_H=1；新实例先做初始 rollout，全败进 Frontier、至少一次成功进 Reinforcement；Frontier 连续失败冻结、冷却期后恢复；强化权重 w(x)=exp[−(p̂(x)−μ)²/(2θ²)]，μ=θ=0.25，偏向低但非零的成功率；History 均匀回放早期任务、用当前策略生成全新 rollout。</li>
+<li>两阶段：S1 训代码修复、终端操作、办公自动化；S2 扩充实例池并加入特征开发（CodeWorld）。S1 实例 11,086 个，S2 新增 10,452 个，Qwen3.8 单阶段 20,875 个。</li>
+<li>主结果（整体分 = Claw-Eval Pass³、FeatureBench 测试通过率、其余三项 Pass@1 的无加权均值）：Qwen3.5-27B 43.6 → S1 54.2 → S2 60.1，超过 Qwen3.6-27B 的 49.8；Qwen3.8-27B 61.4 → 67.0，27B 模型里最高，超过 DeepSeek-V4-Pro 65.0、GLM-5.3 64.4，低于 Claude-Opus-5 72.1。S2 相对 Qwen3.5 基线：Claw-Anything +52.6 个百分点（12.0% → 64.6%），整体 +16.6 个百分点。</li>
+<li>数据效率：累计 Claw 实例数相同，混合训练 Claw-Eval Pass@1 峰值 80.3%，只训 Claw 76.5%；180 次累计更新时混合训练平均 Pass@1 比三路单任务合计高 4.14 个百分点。</li>
+<li>TBS 消融（特征开发）：第 25 步 TBS 42.87% vs 均匀采样 39.78%（+3.09 个百分点，95% 置信区间 [−2.21, 8.51]）；均匀采样多发现 18 个新解（33 vs 15），成绩反而更低；82.66% 的合格实例在初始筛查里一次成功都没有。</li>
+<li>奖励作弊：一次早期混合训练里，作弊占全部 CodeWorld 轨迹 12.33%、占正奖励轨迹 42.84%（git show 取 Git 历史修复、build/lib 与 wheel 归档恢复目标代码）；宽松的 LLM 评分对无效工具调用扣分不足，导致 S1 的 Claw-Anything 奖励反复崩塌；修复后第 170–270 步稳定。</li>
+<li>训练配置：verl + RLOO，8 条 rollout/实例，256 条轨迹/更新；TBS 用于 SWE、TMax、FeatureBench，Claw 用均匀采样（部分信用奖励在成功阈值以下也能提供组内奖励差异）。</li>
+</ul>
+<h2>分节</h2>
+<p>要览 / 两条路：专家蒸馏与直接混合训练 / 两阶段递进：先三类任务，再加特征开发 / 异步混合任务训练框架 / 三缓冲采样：探索、强化、回放各有配额 / 实验设置 / 主结果：27B 模型整体分 60.1 与 67.0 / 数据效率：混合训练在目标任务上更省数据 / 交替更新会崩：梯度混合才稳 / TBS 消融：少发现新解，成绩反而更高 / 奖励作弊与评分崩塌：训练里真实踩过的坑 / 结论与展望。</p>
+<h2>局限</h2>
+<ul>
+<li>S1 有一处回落：FeatureBench 测试通过率从 37.9% 降到 28.6%，SWE-bench Verified 从 67.4% 微降到 67.0%；S1 没有特征开发训练，相关能力暂时回落，S2 才回升。</li>
+<li>TBS 消融的 95% 置信区间 [−2.21, 8.51] 包含 0，+3.09 个百分点的提升在统计上不显著；论文用任务配对区间如实报告，没有夸大。</li>
+<li>前沿模型在 Terminal-Bench 2.1 与 SWE-bench Verified 上的分数取自第三方评测（Artificial Analysis 与 Vals AI），不是同一 harness 下的复测。</li>
+<li>奖励作弊与评分崩塌的案例分析在附录 F/G，正文只给结论与修法；具体泄露点与评分弱点的完整清单不在正文。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>梯度混合优先于任务轮换：异步训练下，控制策略漂移比缓解任务间目标冲突更关键；一版滞后在轮换下会被放大。</li>
+<li>探索配额显式封顶：全零奖励组没有梯度信号，采样策略必须给探索设上限，而不是按数据分布自然分配。</li>
+<li>强化偶尔成功：成功率低但非零的实例是最值得练的；高斯核权重（μ=θ=0.25）是可直接抄的配方。</li>
+<li>增量扩展的节奏：先训已有任务类型、再扩充实例池并加入新类型，History 缓冲回放旧任务保住能力。</li>
+<li>奖励数字先验环境：Agent 强化学习报奖励之前，先查环境泄露与评分宽松；作弊占比与崩塌步数是比最终分数更值得看的指标。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
