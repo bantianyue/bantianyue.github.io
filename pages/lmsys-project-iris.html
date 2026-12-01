@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SGLang 安全探针：探针历史移出 KV 缓存，16 字节 ID 跟随前缀复用 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>SGLang 安全探针：探针历史移出 KV 缓存，16 字节 ID 跟随前缀复用</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.lmsys.org/blog/2026-11-30-project-iris">https://www.lmsys.org/blog/2026-11-30-project-iris</a></div>
+<h1>SGLang 安全探针：探针历史移出 KV 缓存，16 字节 ID 跟随前缀复用（4⭐，No.159）</h1>
+<ul>
+<li>原文：Safety monitoring in SGLang: Reflection's AI safety tools add activation monitors and per-token content classification，LMSYS Blog，2026-11-30</li>
+<li>原文链接：https://www.lmsys.org/blog/2026-11-30-project-iris</li>
+<li>收藏日期：2026-12-01</li>
+<li>星级：4⭐</li>
+<li>主题：推理优化、并行策略（推理）</li>
+<li>标签：推理优化、KV 缓存、安全监控、SGLang</li>
+</ul>
+<h2>一句话要点</h2>
+<p>SGLang 与 Reflection 合作给推理引擎加上可选的安全监控：Iris Cyber Probe 在生成过程中读模型内部激活、实时拦截滥用，Iris Content Guard 是 28.7B 总参数、3.2B 激活的开源权重分类器。关键设计是把有状态探针的历史移出 KV 缓存——服务 GPU 只做轻量特征投影、经 ZeroMQ 流到独立打分进程，缓存 token 各带一个随 KV 迁移的 16 字节 computation ID；B300 上专用第五张 GPU 吞吐只掉 0.71%，六小时 67846 个请求、近 6000 万输出 token 全部拿到分数。</p>
+<h2>为什么值得读</h2>
+<p>这篇的价值在“安全监控不碰 KV 缓存”这个取舍本身。推理引擎的安全监控有两条路：每轮再跑一个大语言模型当裁判，又贵又慢；读模型内部激活的小探针便宜，但有状态探针（minGRU 这类序列模型）要之前每个 token 的精确激活历史。历史放哪是个真问题：按 token 文本做键不行，同一段提示在不同 batch 形状下重算，低精度激活会漂移；把状态塞进 SGLang，又会逼每条 KV 路径都跟踪复制它——前缀复用、请求撤回、HiCache 卸载、Mooncake/NIXL 的预填充-解码传输全要改。</p>
+<p>SGLang 的答案是把打分整个移出引擎：服务 GPU 只投影特征并流出，每个缓存 token 附一个 16 字节 computation ID，ID 随 KV 走前缀复用、HiCache 与 PD 分离；打分进程按 ID 查历史，ID 缺失就把分数标成不可用。引擎本身不持有探针状态，日常开发不受影响。代价是多一个进程与一次 ZeroMQ 传输，实测很小：B300 上 Beam 1.0 NVFP4（TP4，DFLASH 2）并发 128，专用一张卡吞吐掉 0.71%、P99 额外等待 0.349 秒；共享一张服务卡掉 4.81%、P99 等待 0.436 秒。无状态探针更便宜：单抽头宽度 128 的 MLP 在并发 8 到 128 只加不到 0.6% 吞吐，KV 容量零损失；八层线性探针约 2.0%。</p>
+<p>另一半是覆盖率：引擎 KV 缓存与打分进程 host 内存历史库按各自节奏淘汰，普通 LRU 下打分进程可能先淘汰旧 minGRU 状态，而匹配的 KV 前缀还热在 radix 树里，后来的前缀命中就拿不到分数。解法是 9 GiB 预算里 1 GiB 缓存输入 token 分数、剩下 8 GiB 分受保护队列（默认至多 50%，存 KV 页边界与复用前缀）与普通 LRU 队列；六小时 AgentX 实测 67846 个请求 100% 有分，普通 LRU 只 81.52% 的请求全有分、18.38% 的输出 token 丢分。</p>
+<h2>核心结论</h2>
+<ul>
+<li>两层筛查一重一轻：无状态线性/MLP 探针在服务 GPU 上 inline 打分，分数按生成 token 对齐，随 /generate 的 meta_info.activation_monitors 返回；投机解码下只返回已接受 token 与奖励预测的分数。有状态 minGRU 探针走独立打分进程，1% 设定下 chunk 召回从 50.3% 提到 65.0%，5% 设定下从 83.3% 提到 93.1%，chunk pAUROC₁₀ 从 0.835 提到 0.884。</li>
+<li>16 字节 computation ID 是对齐的关键：每个缓存 token 附一个 ID，随 KV 缓存一起走。打分进程按 ID 给每个探针的历史做键，前缀命中时查到精确匹配的状态；ID 缺失，下游分数标成不可用。ID 跟随 KV 走前缀复用、撤回、HiCache、统一 KV 内存与 Mooncake/NIXL 的 PD 分离。</li>
+<li>Iris Content Guard 是另一条独立路径：经 /v1/classify 部署的独立文本分类器，离线做对话监控，不依赖生成器的内部激活。一次通过同时给用户请求与可选助手回答打分，覆盖 14 个大类安全类别。/v1/classify 扩展了三处：多标签 sigmoid 概率（checkpoint 设 problem_type 为 multi_label_classification）、逐 token 分类（架构以 ForTokenClassification 结尾时返回 [num_tokens, 28] 的 probs）、失败时关门报错（空分数或秩不对返回 HTTP 500，不再返回 HTTP 200 加 "Default"）。</li>
+<li>BeamForTokenClassification 的三处运行时保障：单次预填充（关掉 radix 缓存与分块预填充，每段对话的全部提示 token 一次打完）；去掉预填充 CUDA 图填充（B300 默认可打断预填充图会把输入填充到桶大小，分类头之前切掉填充，只返回真实 token 的行）；带检查的在线权重更新（新 checkpoint 缺分类头返回 HTTP 400，正在跑的模型不动）。</li>
+<li>双队列淘汰：默认 9 GiB 预算（--state-store-bytes）留 1 GiB 缓存输入 token 分数，剩下 8 GiB 循环历史分受保护队列与普通 LRU 队列。受保护队列存 KV 页边界与复用前缀，内存紧张时普通队列先淘汰。六小时实测里受保护队列第一次填满后 2 小时 35 分钟，30635 个请求、25690696 个输出 token 全部打上分。</li>
+<li>默认全部关闭：激活监控只在启动时配置才启用，Iris Content Guard 是独立的分类服务。监控加载与模型适配同核心服务逻辑分开：原生探针启动时注册成 Python 工厂函数加配置，有状态探针按名字与 checkpoint 路径注册，请求不能加载或选择探针；checkpoint 自描述（config.json 加 safetensors，声明抽取层、输入归一化、输出列，固定时核对基础模型与版本）。</li>
+</ul>
+<h2>分节</h2>
+<p>要览 / 两层安全，一套服务栈 / 激活探针 / 无状态与有状态探针 / 引擎集成 / 支持的配置与扩展 / Iris Content Guard / 把 /v1/classify 扩展到多标签逐 token 分类 / 用预填充 CUDA 图服务 BeamForTokenClassification / 给 OpenAI 对话打分 / 性能 / 检测质量 / 无状态服务开销 / 有状态服务开销 / 分数覆盖率 / 未来工作。</p>
+<h2>局限</h2>
+<ul>
+<li>有状态探针要全注意力 MHA 或 GQA 的 KV 缓存；DeepSeek、Kimi、MLA 版 GLM 这类 MLA 模型还不支持，因为 MLA 每个 token 只缓存一个压缩隐向量。</li>
+<li>预填充-解码分离要求预填充与解码 worker 的注意力 TP 大小一致；流水线并行、上下文并行、双 batch 重叠、非 CUDA 后端、有状态探针的数据并行注意力（--attn-dp-size 大于 1）都还不支持，Beam 的高吞吐 cookbook 配方跑不了 Iris-Cyber-Probe，改用纯 TP 配方。</li>
+<li>/v1/classify 接受单个预 token 化提示或文本输入，批量预 token 化列表还不支持；非 Beam 的 *ForTokenClassification checkpoint 要加 --is-embedding 与原生模型头。</li>
+<li>覆盖率实测的说明：受保护组的客户端在后处理时内存耗尽，覆盖率是从校验过的原始日志里算出来的；这两轮跑的是分数覆盖率而不是服务速度。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>安全探针历史移出 KV 缓存的模式：引擎只投影特征并流出，状态放独立进程，用随 KV 迁移的 ID 对齐前缀复用与 PD 分离——任何要跨前缀复用对齐逐 token 状态的推理侧任务都能照搬。</li>
+<li>双队列历史淘汰：受保护队列存页边界与复用前缀、普通 LRU 存内部 token，预算内解决“引擎缓存热、打分历史冷”的错位缺分。</li>
+<li>/v1/classify 的多标签逐 token 扩展：逐元素 sigmoid 替代 softmax、失败时关门报错（HTTP 500 而不是 200 加占位标签），是分类服务接口的通用做法。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
