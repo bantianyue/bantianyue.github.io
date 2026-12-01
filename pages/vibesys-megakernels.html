@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VibeSys：智能体分治写 Megakernel，任意负载一次启动，全面跑赢精调基线 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>VibeSys：智能体分治写 Megakernel，任意负载一次启动，全面跑赢精调基线</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://syfi.cs.washington.edu/blog/2026-11-30-megakernels/">https://syfi.cs.washington.edu/blog/2026-11-30-megakernels/</a></div>
+<h1>VibeSys：智能体分治写 Megakernel，任意负载一次启动，全面跑赢精调基线（4⭐，No.165）</h1>
+<ul>
+<li>原文：Democratizing Megakernels for Any Workload with VibeSys，SYFI 博客</li>
+<li>原文链接：https://syfi.cs.washington.edu/blog/2026-11-30-megakernels/</li>
+<li>收藏日期：2026-12-02</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、并行策略（推理）</li>
+</ul>
+<h2>一句话要点</h2>
+<p>VibeSys 用分治模式为任意模型、硬件与负载写 megakernel：主智能体先做出一次启动可用的正确核，再按阶段切分、派并行工作者各优化一个阶段；六个负载、三块芯片上，megakernel 相对精调的非智能体基线，B300 几何均值快 1.69 倍、MI350X 2.20 倍、Trainium2 1.65 倍。</p>
+<h2>为什么值得读</h2>
+<p>这是第一篇把「智能体写核」从单个核扩展到整步单次启动 megakernel 的实证：不是讲 VibeSys 插件本身，而是讲分治模式怎么让智能体在 5 小时内为六种差异极大的负载（稠密、MoE、W8/W4 量化、TTS、VLA）与三块芯片各写出一个跑赢精调基线的专属核。基线下了真功夫（torch.compile max-autotune-no-cudagraphs 进 CUDA/HIP 图、PDL、每层最优库核、手工修图断裂），对比可信；失败模式（计算密集型 Waypoint、跨 4 卡 DeepSeek）也如实给了，知道边界在哪。Murmur 实战（语音编码器 16.1 秒→10.1 秒、diarization 快 2.21 倍）说明这套做法不只停留在基准上。</p>
+<h2>核心结论</h2>
+<ul>
+<li>Megakernel 的收益点：把模型每一层融进一次启动，消掉启动延迟、一个核排空与下个核填满之间的流水线气泡、激活值经过全局内存的往返；在批量为 1 的解码这类小而延迟敏感的步骤上，这类开销占每步大头。</li>
+<li>刚性墙：模型架构、硬件、输入形状与量化都会改变 megakernel 的写法，最优性能需要为每种配置定制专属核；手写（Hazy Llama-1B）只覆盖一个模型一块 GPU，编译器（Mirage MPK）只覆盖自带算子与模型。</li>
+<li>分治模式：主智能体先做通单次启动核、按阶段画像切分，并行工作者各优化一个阶段；阶段共享一次启动，验收只看整步耗时；评审通过且实测比当前最优更快才晋升。B300 上每轮 5 小时启动 40 到 104 个子智能体，六轮里四轮的首个可用核先比基线慢、约两小时内反超。</li>
+<li>实验结果：B300 快 1.16～2.15 倍（几何均值 1.69 倍，量化 Gemma 3 收益最大）、MI350X 1.03～4.20 倍（2.20 倍，稠密负载领跑）、Trainium2 1.34～2.42 倍（1.65 倍）；每项任务批量为 1、KV 缓存 128 token 下解码一个 token，得分为 20 次运行的中位数延迟，正确性要求全新随机输入上与 PyTorch 参考一致。</li>
+<li>最强非智能体基线：两块 GPU 上均为 torch.compile max-autotune-no-cudagraphs 跑在手工捕获的 CUDA/HIP 图里；Trainium2 上编译器层级影响约 5% 以内，大头收益来自手工消除图断裂（MoE 路由去主机同步快 6.2 倍、CSM 深度解码器一次编译快 12.4 倍）。</li>
+<li>失败模式：Waypoint-1.5 帧步是计算密集型，启动开销占比小，megakernel 仅为基线的 0.92 倍、1.02 倍、0.77 倍；DeepSeek-V4.1-Flash 四卡张量并行改单次启动，吞吐量只有手写 sgl-nvidia-mega 的 0.25 倍，首个正确核（含修跨 GPU 同步死锁）花了约四分之三预算。</li>
+<li>Murmur 实战：语音编码器每残差块融进一次 Metal 分发，16.1 秒→10.1 秒（1.59 倍）；diarization 用 Winograd 卷积、LSTM 按窗口批量化、加速聚类，快 2.21 倍；两处输出完全一致，改动在往上游提交。</li>
+</ul>
+<h2>分节</h2>
+<p>Megakernel：把一整步融进一次启动 / 实验：六个负载、三块芯片（六个负载的配置、基线搜了哪些空间、各芯片最强非智能体基线、结果） / 怎么做：插件与分治（作为插件的 VibeSys、Megakernel 的分治法、智能体实际做了什么） / 该用 Megakernel，还是不该？ / 实战：长上下文语音识别里的 Megakernel / 自己试试。</p>
+<h2>局限</h2>
+<ul>
+<li>致谢与引用（BibTeX）两节按规则未入正文；本精读为摘要式，不含致谢名单与引用格式。</li>
+<li>实验只覆盖批量为 1 的单步推理，未测大批量与预填充；六个负载之外（尤其计算密集型与多卡）的泛化能力未经证实，Waypoint 与 DeepSeek 两例已显示边界。</li>
+<li>基线数字是截至 2026-11-30 的阶段性结果，VibeSys 与 megakernel 仓库在持续更新；每任务 5 小时预算下的成本（token 与算力）未在正文量化。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>分治写核：先做通一次启动的正确核、按阶段画像切分，并行工作者各攻一个阶段，验收只看整步耗时，评审与实测双重把关才晋升。</li>
+<li>阶段边界阶梯化：一个阶段变快可能拖慢其他阶段，分治验收必须以整步为准；一半 SM 先进下一阶段、一半收尾上一阶段时，阶段边界自然变成阶梯状。</li>
+<li>基线要下真功夫再比：torch.compile 最优模式进图、PDL、每层最优库核、手工修图断裂，决赛选手与智能体核在同一块 GPU 上逐个重打分，对比才可信。</li>
+<li>长尾负载优先：语音编码器、diarization 这类由卷积、LSTM、聚类构成、跑在非主流硬件上的负载，工程投入一直是瓶颈，正是智能体写专属核最划算的地方。</li>
+<li>上手路径：<code>claude plugin marketplace add uw-syfi/vibesys</code> 后装对应硬件的核插件，用 <code>/vibesys:optimize &lt;task&gt; --megakernel-divide-and-conquer --budget time 300m --fanout 3</code> 启动分治模式。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
