@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PyTorch TLX.ops：把 SOTA 内核变成可复用算子，GEMM 最高比厂商库快 1.4 倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>PyTorch TLX.ops：把 SOTA 内核变成可复用算子，GEMM 最高比厂商库快 1.4 倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://pytorch.org/blog/tlx-ops-bridging-kernel-research-and-real-world-performance/">https://pytorch.org/blog/tlx-ops-bridging-kernel-research-and-real-world-performance/</a></div>
+<h1>PyTorch TLX.ops：把 SOTA 内核变成可复用算子，GEMM 最高比厂商库快 1.4 倍（4⭐，No.164）</h1>
+<ul>
+<li>原文：TLX.ops: Bridging Kernel Research and Real-World Performance，PyTorch 博客</li>
+<li>原文链接：https://pytorch.org/blog/tlx-ops-bridging-kernel-research-and-real-world-performance/</li>
+<li>收藏日期：2026-12-02</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、训练核心流程</li>
+</ul>
+<h2>一句话要点</h2>
+<p>TLX.ops 把针对特定架构优化到顶的 TLX 内核变成可复用的算子实现，目录覆盖 GEMM（含低精度与分组变体）、注意力、MoE、归一化与融合算子；做法是工作负载驱动：用真实负载的形状清单做正确性、性能与编译时间的持续验证，演示的 GEMM 内核比 cuBLAS/hipBLASLt 最快快 1.4 倍。</p>
+<h2>为什么值得读</h2>
+<p>这是第一篇把 TLX 从编程模型讲到算子库的文章：不是讲 TLX 语言本身，而是讲 SOTA 核怎么做成别人能直接调用的算子。五个深挖的例子（Blackwell GEMM、MI350x MXFP8 GEMM、Hopper GEMM、MI300x GEMM、Blackwell LayerNorm）各讲一种硬件约束下的第一性原理取舍，且每个优化都给了实测数字与形状条件；工作负载驱动的配置选择（启发式 + 自动调优 + 确定性 Split-K）是可直接抄的工程方法。</p>
+<h2>核心结论</h2>
+<ul>
+<li>工作负载驱动的性能契约：基准形状不是静态展示，而是不断演进的优化目标；正确性、性能与编译时间质量都对着真实负载的形状清单验证，指导优化、验证与回归检测。</li>
+<li>Blackwell GEMM：tcgen05 MMA 异步执行，累加器在 TMEM（每 SM 256 KB）；<code>tlx.tcgen05_commit</code> 异步发 <code>tmem_full</code>，配合多 TMEM 缓冲与 CLC 调度消掉块边界空闲（2-CTA FP16 1024×12800×1152 上异步提交降 2.2%，CLC 再贡献 2.1%）；NUM_CTAS=2 时 leader 专属协议消掉每 K 步的 CTA 间同步，动态指令数降 4.2%；38% 的形状块数少于 SM 数，确定性 Split-K 把 K 切段、固定顺序规约，不用原子操作。</li>
+<li>MI350x MXFP8 GEMM：八个 wave 分两组交替 mfma/mem 阶段，<code>tlx.warp_pipeline_stage</code> 保持一阶段间隔；256×256 块按四象限顺序执行，B 半块喂两个连续象限、A 半块隔象限留寄存器，补充提前六子步发出；512 字节 E8M0 scale 原子按 K-major 重排，一次 <code>ds_read_b32</code> 替代四次字节读加一次置换。</li>
+<li>Hopper GEMM：无 TMEM，128×256 FP32 块要 256 寄存器/线程超 255 上限，拆成两个 4-warp 消费者组（replicate=2），A 槽单到即释、B 槽双到才释；<code>tlx.async_dot_wait(1)</code> 让一个 WGMMA 组保持在途；瘦 M 换 AB 算转置（M=7 时 84.8 微秒降到 78.6 微秒，cuBLAS 81.7 微秒）。</li>
+<li>MI300x GEMM：直接寄存器加载 + 编译器管理调度（两阶段软件流水线 + BlockPingpong pass），不用显式波间流水线；<code>_fill_plan</code> 用波次量化成本模型在直接、split-K、Stream-K 之间选，81 个形状覆盖 55 个（直接 40、split-K 14、Stream-K 1）。</li>
+<li>Blackwell LayerNorm：通用路径每 CTA 拥有 BM 行与 BN=next_power_of_2(N) 特征块；N=384 时三段 128 列精确分块 + 两级 TMA 环，避开 512 宽块的 128 个填充列；MXFP8 融合归一化与量化，32×32 amax 块的 scale 同时服务两种规约方向；128×384 反向 5.228 微秒对 Quack 18.412 微秒（3.52 倍），8192×384 MXFP8 归一化 6.461 微秒对 8.653 微秒（1.34 倍）。</li>
+<li>基准：演示的 GEMM 内核最高比厂商库快 Blackwell 1.15 倍、Hopper 1.22 倍、MI350x 1.4 倍、MI300x 1.24 倍。</li>
+<li>uTLX：µTLX 用 Triton 插件扩展基础设施把 TLX 功能桥接到原生 Triton（3.7 及之后），从原生库注册 TLX 方言、lowering 与编译器 pass，不改原生编译器；<code>pip install triton-utlx</code> 后 <code>from triton.tlx.ops import mm as tlx_mm</code> 即可调用。</li>
+</ul>
+<h2>分节</h2>
+<p>TLX.ops 总览 / 工作负载驱动的性能契约 / 内核深挖：面向架构的优化（例 1 Blackwell GEMM、例 2 MI350x GEMM MXFP8、例 3 Hopper GEMM、例 4 MI300x GEMM、例 5 Blackwell LayerNorm） / 基准测试结果 / 用 uTLX 兼容原生 Triton。</p>
+<h2>局限</h2>
+<ul>
+<li>附录 1（GPU 架构入门）与附录 2（性能披露，含四平台基准配置）按规则未入正文；本精读为摘要式，不含附录细节。</li>
+<li>文中引用的 fbtriton PR 编号按规则未保留，形状专属优化的出处编号已删。</li>
+<li>五个深挖只覆盖 GEMM 与 LayerNorm，目录里的注意力、MoE 与融合算子未展开；基准数字是截至 2026-11-30 的阶段性结果，最新结果见基准测试仪表盘。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>工作负载驱动的形状清单：把真实负载形状当成活的优化目标，正确性、性能、编译时间三项都对着清单验证。</li>
+<li>确定性 Split-K：部分结果写各自工作区、固定顺序规约，不用原子操作也能保证每次运行结果确定。</li>
+<li>TMEM 异步提交 + CLC：MMA 一完成就发信号、多缓冲轮换，消掉块边界的 Tensor Core 空闲。</li>
+<li>Scale 按消费顺序重排：把 scale 原子按 K-major 存放，让 MFMA 要的四个字节连续，一次宽读替代多次字节读加置换。</li>
+<li>占用率感知规划：用波次量化成本模型在直接、split-K、Stream-K 之间选执行方式，而不是只凭形状启发式。</li>
+<li>uTLX 插件桥接：不改原生 Triton 编译器，用插件扩展把新方言与 pass 注册进来。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
