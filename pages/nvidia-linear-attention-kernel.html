@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>cuDNN 线性注意力核：五变体单融合持久核，前向最高比 FLA 快 15.9 倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>cuDNN 线性注意力核：五变体单融合持久核，前向最高比 FLA 快 15.9 倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://arxiv.org/abs/2611.36424">https://arxiv.org/abs/2611.36424</a></div>
+<h1>cuDNN 线性注意力核：五变体单融合持久核，前向最高比 FLA 快 15.9 倍（4⭐，No.161）</h1>
+<ul>
+<li>原文：cuDNN Linear Attention: Optimized Mamba-2, GDN, GDP, KDA, and GDN-2 Kernels for NVIDIA GPUs，NVIDIA，arXiv 2611.36424，2026-11</li>
+<li>原文链接：https://arxiv.org/abs/2611.36424</li>
+<li>收藏日期：2026-12-01</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：推理优化、训练框架、Kernel 优化、线性注意力、GPU</li>
+</ul>
+<h2>一句话要点</h2>
+<p>cuDNN 为 Mamba-2、GDN、GDP、KDA、GDN-2 五种线性注意力变体提供 Blackwell 上的训练前后向 kernel：每 pass 一个持久化融合 kernel，状态以 fp32 常驻 tensor memory；swap-AB 转置求积与 K、Q 堆叠把每个 tcgen05 MMA 推到 M=128；64×64 的 M[t] 用分块递推求逆、16×16 用短 Neumann 级数加块修正；低 B·H 按每 tile 可切分数 P 分档用卡内上下文并行、split-dv、Split-K 与尾部方法填满 GPU。GB200 上 B=4 饱和区前向相对 FLA 3.0～15.9 倍、反向 2.1～6.9 倍。</p>
+<h2>为什么值得读</h2>
+<p>这是第一篇把五个线性注意力变体的 kernel 设计一次讲透的论文，配方密度极高。最值得抄的三点：第一，M=128 是第一性原理——tcgen05 需要 M=128 才能跑满张量核通道，整篇的算法选择（swap-AB、堆叠、块大小）都围绕它展开；第二，分块求逆的工程化——64×64 的 M[t] 用五步分块递推求逆、两个 chunk 配对让四个 warp 全程忙碌，16×16 则看穿 Neumann 级数的数值坑（中间幂组合增长到 3432、bf16 相消不够）改用短级数加块修正；第三，低 B·H 的分档填卡——融合 kernel 的网格只有 B·H 个 CTA，B·H=16 时 89% 的机器空闲，论文按 P=floor(152/(B·H)) 给出四档策略，并把 FlashQLA 的卡内 CP 拆成精确链与门驱动跳过两半分别使用。</p>
+<h2>核心结论</h2>
+<ul>
+<li>单融合持久 kernel：前向每步、反向每步各一个 kernel；状态 S 以 fp32 常驻 tensor memory、整个序列就地更新；门扫描、64×64 块逆、七个 MMA 与三个 epilogue 全在核内。</li>
+<li>M=128：GDN 与 GDP 取 C=64，KDA 与 GDN-2 取 C=16（逐通道衰减的数值包络限制）；swap-AB 把 head 维在 N 侧的 MMA 翻成转置，五个 MMA 的 M 变成 128；K 与 Q 堆叠共享右操作数 Kᵀ，一次 M=128 的 MMA 同时得到 KKᵀ 与 QKᵀ；16×16 小矩阵交给寄存器 MMA warp。</li>
+<li>分块求逆：64×64 M[t] 五步递推（八个 8×8 对角块消元 → 合并到 16×16 → 32×32 → 64×64 → 按 β 缩放列），两个 chunk 配对求逆；16×16 用 (I−N)(I+N²)(I+N⁴)(I+N⁸) 三轮倍增的短级数加块修正，每 chunk 十条 mma.sync 指令、六个依赖阶段，比纯级数少两条。</li>
+<li>dA 对角线数值处理：对角线项不需要衰减比，走 16 位操作数会先放大再缩回导致不稳定；epilogue warp 把十六个对角线元素单独存进 fp32 环、只把严格下三角存成 16 位，对角线梯度精确到 fp32。</li>
+<li>检查点：前向支持按 n（chunk 大小的正倍数）检查点状态 S_ckpt；n=C 时恰好是反向消费的序列；Stash（前向存）与 Recompute（反向重算）两条路径产生逐位相同的梯度。</li>
+<li>填卡分档：P=floor(SM 数/(B·H))；P≥3 卡内上下文并行（摘要 + fp32 状态链 + 主 kernel，摘要约等于一次 prefill）；P=2 按 value 维切分（每 CTA 64 列，五个 value 侧 MMA 的 M 降到 64）；P=1 门控 Split-K（warmup 内门乘积 ≤ε=e⁻¹⁰ 即切分，GDN/GDP 可证误差 ≤ε·∥S_a∥₂，KDA/GDN-2 不适用）；P&lt;1 尾部方法只处理最后一波剩余 tile；反向摘要更轻，卡内 CP 门槛降到 P≥2。</li>
+<li>实测（GB200、bf16）：低 B·H 区（B=1、H=16、P=9）前向相对 FLA 从 s=2048 的 1.5～2.8 倍涨到 s=32768 的 4.9～8.7 倍；饱和区（B=4）前向 3.0～15.9 倍、反向 2.1～6.9 倍；GDN 前向相对 FlashQLA 最高 3.2 倍，KDA 前向相对 FlashKDA 最高 6.1 倍，Mamba-2 前向相对 mamba_ssm 最高 4.2 倍。</li>
+<li>周边融合：L2 归一化、写强度 sigmoid（βₜ=σ(bₜ)，负特征值时 2σ）、门变换（无安全门 gₜ=−exp(A_log)·softplus(aₜ+b_Δ)；带安全门 gₜ=ℓ·σ(exp(A_log)·(aₜ+b_Δ))，ℓ=−5）都融进前后向；入口为 PyTorch 自定义算子与 cuDNN 图节点，已接入 FlashInfer 与 Attention Gym。</li>
+</ul>
+<h2>分节</h2>
+<p>要览 / 从 softmax 到线性注意力 / 背景：状态即压缩的 KV 缓存 / 衰减：遗忘 / Delta 规则：编辑 / 五种变体 / 分块 / 相关工作：三条基线 / FLA / FlashQLA / FlashKDA / 算法细节 / 块大小 / Swap-AB / GDN 与 GDP：堆叠 K 与 Q / GDN 与 GDP：分块求逆 / KDA 与 GDN-2：Neumann 级数 / KDA 与 GDN-2：寄存器 MMA warp / 每 n 个 token 检查点 / 一个融合 kernel / Kernel 拆解 / 流水线细节 / GDN 与 GDP 的流水线 / KDA 与 GDN-2 的流水线 / 填满 GPU / P≥3：卡内上下文并行 / P=2：按 value 维切分 / P=1：Split-K / P&lt;1：多波次 / 反向 / 卡间上下文并行 / L2 归一化、安全门与 Beta Sigmoid / 结果 / 低 B·H 区域 / 完全饱和区域 / 集成 / 结论与未来工作。</p>
+<h2>局限</h2>
+<ul>
+<li>KDA 与 GDN-2 的块大小受逐通道衰减的数值包络限制在 C=16，论文把推到 32 或更高列为未来工作（锚点想法：在每个对角 16×16 块内从块的中行起计量累积衰减）。</li>
+<li>split-K 只适用于 GDN 与 GDP，且是数据依赖的：门表现不好时可能完全没有切分被接受，只增加预处理开销。</li>
+<li>全部 MMA 都用 16 位操作数；递推周围的投影是大 GEMM，论文建议未来与融合 kernel 在空闲 SM 上重叠，而不是用第 6 节的策略。</li>
+<li>全部测量在 GB200、bf16 输入、衰减门全为 1（对数据依赖方法的最坏情形）；batch 扫描、DRAM 带宽视图与 GB300 运行只在基准页上，未进正文。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>M=128 优先的 MMA 设计：任何 Blackwell kernel 先问每个 MMA 的 M 是多少，再谈融合；swap-AB 与操作数堆叠是通用手法。</li>
+<li>分块求逆配对：一次求一个 64×64 逆会让半个 warpgroup 在三个步骤里空闲，两个 chunk 配对求逆是通用的占用率修复。</li>
+<li>Neumann 级数的数值审计：中间幂组合增长（C(14,7)=3432）而最终输出量级不超过 1 时，纯级数不可用；短级数加块修正兼顾精度与指令数。</li>
+<li>对角线特殊处理：任何经缩放往返的量，若对角线项本身不需要缩放，就把它拆出来走 fp32。</li>
+<li>填卡分档表：P=floor(SM 数/(B·H)) 是融合 kernel 通用的并行度标尺；卡内 CP 的精确链与门驱动跳过可以拆开各用一半。</li>
+<li>检查点双路径：Stash 与 Recompute 产生逐位相同梯度，是训练 kernel 的标准交付形态。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
