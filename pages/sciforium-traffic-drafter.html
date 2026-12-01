@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>流量定制草稿模型：7 token 投机解码，4 块 MI355X 上 P90 跑出 1129 tok/s · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>流量定制草稿模型：7 token 投机解码，4 块 MI355X 上 P90 跑出 1129 tok/s</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/i/article/2122759644397674496">https://x.com/i/article/2122759644397674496</a></div>
+<h1>流量定制草稿模型：7 token 投机解码，4 块 MI355X 上 P90 跑出 1129 tok/s（4⭐，No.163）</h1>
+<ul>
+<li>原文：Unlocking 1,129 output tps on AMD MI355x using Traffic-tuned Speculators，Hassan Akbari（Sciforium），X Article，2026-11-17</li>
+<li>原文链接：https://x.com/i/article/2122759644397674496</li>
+<li>收藏日期：2026-12-01</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：推理优化、投机解码、AMD、Agent 推理</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Sciforium 的 DeepSeek-V4.1-Flash 在 4 块 AMD Instinct MI355X 上跑出 1,129 output tok/s（P90）：按客户自己的流量训练流量定制草稿模型，草稿长度从 5 扩到 7 个 token（先修稳定性），大核周围的中间操作融合、all-reduce 与计算融合。原装草稿模型 5 token 草稿 835 tok/s，流量定制 7 token 草稿 1,129 tok/s，是原装的 1.35 倍。</p>
+<h2>为什么值得读</h2>
+<p>这篇的价值不在 1,129 这个数字本身（Sciforium 自测），而在它把投机解码的取舍讲得干净：接受长度比草稿长度重要；只加长草稿不改草稿模型，多提的 token 只加工作量；核融合与通信融合要按并发条件评估，all-reduce 独立流重叠争内存带宽、没有收益。它也是 AMD GPU 上生产流量推理的一次公开标杆：Sciforium 称这是 AMD GPU 上服务生产流量首次超过 1,000 output tok/s，横向对比里 Baseten FAST 830 tok/s、Together AI 373 tok/s。</p>
+<h2>核心结论</h2>
+<ul>
+<li>投机解码：草稿模型提几个候选 token，主模型一轮验证一起检查；保留通过的开头，在需要的地方修正；一轮接受多个候选，响应一次推进多个 token。</li>
+<li>接受长度 vs 草稿长度：草稿长度是提几个，接受长度是留下几个。5 token 草稿只接受前两个，后面的提议没有推进；接受前四个，这一轮就走得更远。</li>
+<li>流量定制草稿模型：按客户自己的流量训练，预测该流量下大多数预期响应；每个客户的草稿模型按其负载定制、专属使用。</li>
+<li>草稿 5→7 token：接受率提高后才扩长度；多出的两个位置让每轮多接受一段输出；7 token 草稿要先修稳定性，最终基准包含这些修复；更长的提议必须用多接受的输出抵掉起草与验证成本。</li>
+<li>核周围融合：中间操作（包括 mHC 与投影）进一步融合；多个操作合并成更少的核；all-reduce 通信与计算融合。图执行已经消掉启动之间的空隙，收益不是填补 GPU 空闲。</li>
+<li>并发条件：并发超过 8 个请求后，已有的 megakernel 方法收益递减；all-reduce 放到独立执行流上与计算重叠没有收益（重叠操作争内存带宽）。执行层面的改动按相关负载条件评估。</li>
+<li>数字（Sciforium 自测，4 块 MI355X，长上下文 Agent 负载，同一组请求跑遍每个配置）：原装草稿模型、5 token 草稿 835 tok/s；流量定制草稿模型、5 token 草稿 929 tok/s（比原装高 11%）；流量定制草稿模型、7 token 草稿 1,129 tok/s（比 5 token 草稿高 22%，是原装的 1.35 倍）。1,129 tok/s 时生成 1 万 token 大约 9 秒（不含提示处理与工具执行）。</li>
+<li>横向对比（Artificial Analysis 公共端点中位输出速度，约 1 万 token 提示，方法 v2.2.0，截至 2026 年 11 月 2 日）：Sciforium 流量定制 API 1,129 tok/s，Baseten FAST 830，Together AI 373，CoreWeave 298，Nebius 257，Crusoe 206。</li>
+<li>配置组成：DeepSeek 的原模型权重、Sciforium 与 AMD 的核优化、流量定制草稿模型、带稳定性修复的 7 token 投机草稿；更高并发下的单独核实验不是能加到 headline 数字上的百分比。</li>
+</ul>
+<h2>分节</h2>
+<p>要览 / 投机解码是怎么回事 / 接受长度为什么重要 / 接受变长如何变成更快响应 / 改了什么：流量定制草稿模型 / 核周围的优化：融合小核与通信 / 合起来：1129 tok/s 的配置 / 9 秒写 1 万 token 与横向对比 / 结论与展望。</p>
+<h2>局限</h2>
+<ul>
+<li>1,129 tok/s 是 Sciforium 自测（自家基准、长上下文 Agent 负载），不是第三方复测；横向对比的第三方数据只覆盖公共端点中位速度。</li>
+<li>流量定制草稿模型的效果依赖客户流量分布：每个客户要单独训练、专属使用，通用性没有数据。</li>
+<li>7 token 草稿的稳定性修复没有公开细节（修了什么、怎么修），只说最终基准包含这些修复。</li>
+<li>文章末尾有厂商 CTA（试用端点、训练自己的草稿模型），属于营销内容，不进正文。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>接受长度是投机解码里最值得盯的数：草稿多长不重要，留下多长才重要。</li>
+<li>草稿模型按流量分布定制：通用草稿模型在特定流量上接受率低，定制是直接提接受率的办法。</li>
+<li>先提接受率、再扩草稿长度：顺序反了，多提的 token 只加工作量。</li>
+<li>融合与重叠要按并发评估：all-reduce 独立流重叠争内存带宽；融合计算与通信、同时调度独立操作是两种做法，效果不同。</li>
+<li>报 headline 数字时把配置组成与测量条件写全：权重、核优化、草稿模型、草稿长度、负载、P90，缺一个都无法复现。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
