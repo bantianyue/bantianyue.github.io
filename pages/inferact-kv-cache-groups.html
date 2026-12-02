@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>vLLM 拆分草稿与目标 KV 缓存组：滑动窗口草稿只留窗口内 KV，Kimi 接受长度 5.566 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>vLLM 拆分草稿与目标 KV 缓存组：滑动窗口草稿只留窗口内 KV，Kimi 接受长度 5.566</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://vllm.ai/blog/2026-12-01-inferact-redhat-speculative-decoding">https://vllm.ai/blog/2026-12-01-inferact-redhat-speculative-decoding</a></div>
+<h1>vLLM 拆分草稿与目标 KV 缓存组：滑动窗口草稿只留窗口内 KV，Kimi 接受长度 5.566（4⭐，No.167）</h1>
+<ul>
+<li>原文：Inferact and Red Hat AI bring speculative decoding to Kimi K3.1 Pro and Muse Spark Open，vLLM 博客</li>
+<li>原文链接：https://vllm.ai/blog/2026-12-01-inferact-redhat-speculative-decoding</li>
+<li>收藏日期：2026-12-02</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、训练推理一致性</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Inferact 与 Red Hat AI 发布两款草稿模型 DSpark 与 DFlash2，把推测解码带给 Kimi K3.1 Pro 与 Muse Spark Open；vLLM 同时把 KV 缓存管理改成按组规划，草稿的注意力架构不再被目标绑死：滑动窗口草稿独立成组、只保留窗口内的 KV，Kimi 接受长度 5.566，同一部署多容纳 15% prefill 与 19% decode KV token。</p>
+<h2>为什么值得读</h2>
+<p>这是推测解码从“草稿模型本身”推进到“服务层 KV 缓存规划”的一篇：两款草稿模型的数字扎实（接受长度 4.16–5.566、实测吞吐最高 3.53 倍），但真正可抄的是 vLLM 的 KV 缓存组重设计——过去草稿与目标共用一套 KV 缓存规划，草稿的注意力结构被迫跟随目标；改成按共享 block table 的层集合分组、每组自定 block 大小后，滑动窗口草稿只留窗口内 KV，目标 69 层 KDA 加 24 层 MLA 的分组原样不动。机制、实例数字、PD 分离下的 NIXL 搬运三段齐全，适合对照自己的推测解码部署检查 KV 规划是否还绑着草稿。</p>
+<h2>核心结论</h2>
+<ul>
+<li>两款草稿模型：DSpark 面向 Kimi K3.1 Pro，并行起草骨干加 Markov 头（捕捉提议 token 间依赖）与置信度头（预测接受概率）；DFlash2 面向 Muse Spark Open，局部动态卷积加候选选择器；两者都建立在 DFlash 方法家族之上。</li>
+<li>Kimi DSpark：5 层 dense decoder，每次前向提议 7 个 token；草稿注意力每层 2048 个 token 滑动窗口，不再复用目标的 MLA 注意力；接受长度 GSM8K 5.566、SPEED-Bench 代码类 4.16。</li>
+<li>Kimi 服务实测：AgentX 基准（vLLM 与 NVIDIA Dynamo）上并发 64 时 3064 输出 token/s、交互性 147 token/s，用 24 张 B300 GPU；大配置并发 660、72 张 B300 GPU 时 19371 输出 token/s。</li>
+<li>Muse DFlash2：5 层 transformer，以目标 5 层的 hidden states 为条件，NVFP4 验证器，7 个提议 token，概率起草与块拒绝采样；接受长度 MATH-500 4.613、GSM8K 4.558；MRCR 8 针任务输入 132142 到 1044143 个 token，合并接受长度 5.45，接近百万 token 的一组 5.47。</li>
+<li>实测方法：接受长度只是性能的一部分，起草计算、验证、调度与并发都影响实际服务速度，因此直接测吞吐与交互性；10 个数据集 sweep（5 个标准基准加 5 个 SPEED-Bench 类别，并发 1、4、8、16、32），单次试验最大吞吐提升 3.53 倍（SPEED-Bench RAG，自适应验证关闭，4 张 B200 GPU）。</li>
+<li>KV 缓存组重设计：旧规划器把草稿与目标当成一个缓存规划，默认每层页大小相同、按最小相似层集合统一组大小，草稿注意力设计被绑在目标上；新定义里 KV 缓存组是一组共享同一张 block table 的层，每组有自己的分配策略与 block 大小，规划可插拔，模型或平台返回自己的分组、vLLM 逐项校验；滑动窗口草稿独立成组、只留窗口内 KV，每组的 kernel page 按各自 head 数走，草稿 head 数不必与目标一致。</li>
+<li>Kimi 实例：目标 69 层 KDA 线性注意力加 24 层 MLA，草稿 5 层滑动窗口 GQA；旧规划器拆成 20 组、草稿页必须塞进目标 MLA 页；新方案目标保持无草稿时的 4 组，草稿成为第 5 组、自定 block 大小；同一 prefill 与 decode 部署比 MLA 预览草稿多容纳 15% prefill KV token 与 19% decode KV token。</li>
+<li>PD 分离：vLLM 的 NIXL 连接器把草稿的 KV 缓存组随目标的一起从 prefill worker 传到 decode worker，包括 MLA 目标下的 GQA 草稿与两侧 block 大小不同的滑动窗口组；AgentX 结果即在此配置下测得。</li>
+</ul>
+<h2>分节</h2>
+<p>两款草稿模型：DSpark 与 DFlash2 / Kimi 的服务实测：并发 64 时 3064 token/s / Muse 的 DFlash2：长上下文接受长度 5.45 / KV 缓存组：草稿的注意力架构不再绑在目标上 / 预填充与解码分离：草稿 KV 组跟着目标一起搬运。</p>
+<h2>局限</h2>
+<ul>
+<li>正文引用的十余个 RFC 与 PR 编号已按规则删去，机制描述本身不受影响，但想按编号追踪具体实现需回原文链接查阅。</li>
+<li>接受长度与吞吐数字来自单次试验（性能 sweep 明确说明 one trial per point），未给多次运行的方差。</li>
+<li>AgentX 的 3064 token/s 与 19371 token/s 是两档不同规模的配置（24 卡与 72 卡），不是同一部署的扩展曲线。</li>
+<li>SPEED-Bench 定性、代码与 RAG 三类只给了 4.273 与 4.272 两个数字，原文未说明三类如何对应。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>KV 缓存组按共享 block table 的层集合划分：每组自定分配策略与 block 大小，异构注意力层（KDA、MLA、滑动窗口 GQA）混用时不再互相绑死页大小。</li>
+<li>可插拔的分组规划：模型或平台返回自己的分组，框架逐项校验，把“怎么分组合适”的判断交给最了解模型的一方。</li>
+<li>滑动窗口草稿独立成组：草稿 KV 只留在窗口内、不随上下文增长，prefill 与 decode 部署直接多出 15% 与 19% 的 KV token 容量。</li>
+<li>接受长度不等于加速倍数：推测解码的收益必须用实测吞吐与交互性说话，sweep 要覆盖并发梯度与自适应验证开、关两档。</li>
+<li>PD 分离下草稿 KV 组随目标一起搬运：NIXL 连接器把草稿组与目标组一并传输，草稿注意力类型与 block 大小可以与目标不同。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
