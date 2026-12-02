@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Prime Intellect 融合负载均衡进 Mega MoE 内核：MoE 层重度路由偏斜下快 6 倍，结果逐位精确 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Prime Intellect 融合负载均衡进 Mega MoE 内核：MoE 层重度路由偏斜下快 6 倍，结果逐位精确</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.primeintellect.ai/blog/fused-load-balancing-mega-moe">https://www.primeintellect.ai/blog/fused-load-balancing-mega-moe</a></div>
+<h1>Prime Intellect 融合负载均衡进 Mega MoE 内核：MoE 层重度路由偏斜下快 6 倍，结果逐位精确（4⭐，No.166）</h1>
+<ul>
+<li>原文：Fusing Distributed Load Balancing Inside Mega MoE Kernel，Prime Intellect 博客</li>
+<li>原文链接：https://www.primeintellect.ai/blog/fused-load-balancing-mega-moe</li>
+<li>收藏日期：2026-12-02</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（训练）</li>
+<li>标签：并行策略（训练）、Kernel 优化</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Prime Intellect 把负载均衡融进 Mega MoE 融合内核：在 GPU 上规划路由、边计算边把过载专家的权重复制到空闲 GPU，让每个 GPU 分到等量的工作；重度路由偏斜下 MoE 层最高快 6 倍，真实 DeepSeek-V4 路由下快 1.2–1.6 倍，通信内存最高降 3.4 倍，输出与输入梯度与 Mega MoE 逐位相同。</p>
+<h2>为什么值得读</h2>
+<p>这是 Prime Mega MoE 的续篇，补上融合内核最痛的短板：专家并行里路由偏斜造成的 GPU 间等待。做法不是在内核外加一个均衡器，而是把规划、权重复制、精确反向全放进融合内核；三步机制（GPU 上贪心规划、计算中流式复制权重、FP32 固定顺序求和）各有可抄的工程细节；基准覆盖合成偏斜、真实路由重放、跨节点三组对照，数字完整。源站的交互动画演示了一层 MoE 在 4 个 GPU 上的执行过程，本篇公众号版已将其录成 100 帧动图。</p>
+<h2>核心结论</h2>
+<ul>
+<li>掉队者问题：专家并行里路由把 3 倍于平均的流量送到某个 GPU 的专家上，该 GPU 算 3 倍久，其余 7 个 GPU 空等；DeepSeek-V4-Flash 训练里最忙 GPU 在典型步骤上承担平均负载的 1.3–1.6 倍、最偏斜的层上达 1.9 倍，不均衡随专家并行规模增大而加剧。</li>
+<li>第 1 步 GPU 上规划：每个 GPU 数 token 路由计数，直接写进其他 GPU 的内存（NVLink，无集合通信、不回 CPU），再跑同一份小规模贪心最空闲优先分配，约 50 微秒；无明显过载时什么都不溢出，跑起来和普通 Mega MoE 一模一样；分配靠重标路由，外来槽位由全部 MoE 层共享；张量形状静态，兼容 torch.compile 与 CUDA 图。</li>
+<li>第 2 步流式传输权重：复制由拉 token 的 warp 做，拉完 token 行、计算开始后，分发 warp 把出借专家直接写进辅助 rank 的外来槽位（NVLink、分布在每个 SM 上），槽位完成即用 release store 置就绪标志；辅助 rank 先算原生专家，借来专家经第二组 TMA 描述符读外来槽位，权重几乎总在算到之前到达，传输藏在计算背后。</li>
+<li>第 3 步精确反向：辅助 rank 与归属 GPU 各把权重梯度写 FP32，gather 内核按固定顺序求和一次，拆分专家不引入额外舍入，权重梯度与 Mega MoE 一样精确。</li>
+<li>更小的缓冲：计划给每 GPU 接收量设上界，缓冲区只需要平均值的几倍，通信缓冲缩减 3 倍多；每 GPU 64K token 时均衡内核分 4 块跑在 14.4 GiB 里，Mega MoE 根本分配不出来。</li>
+<li>跨节点：GPU 发起的 rail 传输走 InfiniBand，定长块直接在接收者内存里发出到达信号，无主机同步；辅助 rank 总在同一节点，权重复制留在 NVLink 上；EP 16 真实路由下最忙 GPU 从平均的 1.56 倍降到 1.10 倍。</li>
+<li>基准：合成偏斜下从均衡到极端情况，H200 上涨 40%、B300 上涨 38%，Mega MoE 为 7.4 倍与 6.1 倍，加速最高 5.3 倍（H200）与 4.4 倍（B300）；真实路由平均 1.20 倍、最偏斜层 1.64 倍，B300 配 MXFP8 每 GPU 64K token 平均 1.22 倍，112 块 B300 生产 RL 偏斜下重放 1.32 倍；跨节点 EP 16 时 1.41 倍、EP 32 时 1.48 倍，rail 传输每 GPU 47.5 GB/s，是 InfiniBand 线速的 96%。</li>
+<li>支持的配置：H200（Hopper）BF16、分块 FP8，EP 8 走 NVLink、EP 16/32 走 InfiniBand；B200/B300（Blackwell）MXFP8、NVFP4，EP 8 走 NVLink、EP 16+ 走 InfiniBand。</li>
+</ul>
+<h2>分节</h2>
+<p>把负载均衡放进融合内核 / 掉队者问题 / 动态复制热门专家到空闲 GPU（第 1 步：在 GPU 上构造路由计划、第 2 步：在内核里流式传输权重、第 3 步：精确的反向、更小的缓冲、跨节点）/ 基准测试（路由偏斜下、真实 DeepSeek-V4 路由、内存、走到 InfiniBand 之外）/ 支持的配置。</p>
+<h2>局限</h2>
+<ul>
+<li>引用（Citation）节与文末致谢句按规则未入正文；LLEP 的引用编号已删。</li>
+<li>基准是单层 MoE 层的内核级对比与重放，端到端训练收益未直接给出。</li>
+<li>跨节点只测到 EP 32（4 节点），更大规模的均衡收益未验证。</li>
+<li>动画演示只录了融合均衡模式的单圈循环（12.5 秒、100 帧），源站交互图另有 Mega MoE 对照模式与暂停/重播控件，未一并录制。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>GPU 上贪心最空闲优先分配：路由计数经 NVLink 直写各 GPU 内存，规划不经过 CPU 与集合通信，几十微秒完成。</li>
+<li>计算中流式复制权重：拉 token 的 warp 在计算开始后顺手搬运出借专家的权重，传输藏在计算背后。</li>
+<li>FP32 固定顺序求和：共享专家的权重梯度只求和一次、顺序固定，拆分专家不引入额外舍入。</li>
+<li>接收量上界定缓冲：计划给每 GPU 接收量设上界，缓冲区只需要平均值的几倍，省出几十 GiB 放更大的 micro-batch。</li>
+<li>辅助 rank 同节点约束：权重复制只走 NVLink，跨节点只传 token 与部分结果，避免慢速链路拖垮均衡。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
