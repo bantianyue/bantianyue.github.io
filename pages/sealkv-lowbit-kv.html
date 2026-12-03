@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SealKV：封存整块 KV 再做格码量化，2 比特近无损、解码快 3.44 倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>SealKV：封存整块 KV 再做格码量化，2 比特近无损、解码快 3.44 倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://arxiv.org/abs/2612.02036">https://arxiv.org/abs/2612.02036</a></div>
+<h1>SealKV：封存整块 KV 再做格码量化，2 比特近无损、解码快 3.44 倍（4⭐，No.170）</h1>
+<ul>
+<li>原文：SealKV: Accurate Low-Bit KV Compression for Faster LLM Inference，arXiv 2612.02036，Amazon Annapurna Labs</li>
+<li>原文链接：https://arxiv.org/abs/2612.02036</li>
+<li>收藏日期：2026-12-03</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、KV 缓存、低比特量化、Kernel 优化</li>
+</ul>
+<h2>一句话要点</h2>
+<p>SealKV 第一次把格码量化带进在线 KV 缓存：等一个块的全部 token 到齐再一次性编码（封存），把相邻 token 共享的逐通道偏移暴露出来并减掉（块均值相减 BMS），再用融合的反量化-注意力核直接读码、在寄存器里重建数值。3 比特以上实际无损，2 比特下 KV 缓存内存降 6.6 倍，Qwen3-14B 六任务均值只掉 0.37 分；接进 vLLM 端到端跑，64K 上下文下峰值解码吞吐达到 BF16 的 2.81 倍（4 比特）到 3.44 倍（2 比特），超过全部已评测基线。</p>
+<h2>为什么值得读</h2>
+<p>这是 KV 缓存压缩里三点兼得的第一篇：高质量、低内存、快服务，以前的方法最多同时做到两点。两处洞察都可迁移：格码窗口从 L=16 缩到 L=10 只丢 0.14 有效比特、搜索量降 64 倍，说明在线编码不必照搬权重用的长窗口；相邻 token 共享逐通道偏移，旋转只能重分布、去不掉，封块后每块测一次均值并减掉，给三个已有量化器也加上 BMS，GPT-OSS-120B 检索最多涨 32.2 分。格式与核协同设计是另一条主线：反量化发生在注意力内部、寄存器里，不写回 HBM，64K 下峰值解码吞吐 2.81-3.44 倍于 BF16，而 TurboQuant 同款设置只有 0.24 倍。评测覆盖推理、检索、64K 长上下文、KL 散度、多轮 Agent、GPT-OSS 迁移与核性能，数字完整可核对。</p>
+<h2>核心结论</h2>
+<ul>
+<li>封存机制：每个 KV 头的缓存分三区，前 P 个位置的 BF16 汇聚区、最后 W 个位置的 BF16 最近窗口、中间的封存区；封存区 token 各自只量化一次，作为所在块的一部分，在块完成后的固定解码步数时封存；封存距离满足 B &lt; Δ ≤ W，保证块完整且留在每层窗口里，每个块只编码一次。</li>
+<li>汇聚区的价值：Qwen3-8B 与 AIME-25 上，前 16 个 token 只占缓存的 1.5%，2 比特 key 量化下却占注意力输出误差的 38%；前 4 个 token 占 0.4% 缓存、37% 误差；前 128 个 token 占 11.9% 缓存、42% 误差。</li>
+<li>短格码够用：CPTC 在高斯源上四比特达 3.93 有效比特（极限 4.00），INT4 只 3.15，Lloyd-Max 3.36；窗口 L=16 缩到 L=10 还剩 3.79 有效比特，只丢 0.14，搜索量降 2^(16-10) = 64 倍，码本从 128 KiB 缩到 2 KiB；一个 warp 编码每行 128 个值，2^10 项码本放寄存器、搜索历史放共享内存。</li>
+<li>块均值相减（BMS）：相邻 token 共享逐通道偏移，旋转后均值范数不变（‖μR‖₂ = ‖μ‖₂），去不掉；封存后每块测一次均值并减掉，残差减掉存下的均值 μ̂，吸收舍入误差，码的带宽花在 token 各自的信息上；RHT 用归一化 Walsh-Hadamard 矩阵与固定平衡符号向量混合通道，key 在 RoPE 之后旋转。</li>
+<li>精度：K3V3、K4V2、K4V4 在 Qwen3-4B、-8B、-14B 上六任务均值与 BF16 差不到 0.7 分，高于全部压缩基线；两个 3 比特配置都用 3.41 比特/值，内存降 4.7 倍；K2V2 用 2.41 比特/值，内存降 6.6 倍，三个模型上六任务均值分别掉 3.81、2.35、0.37 分，8B 上比带校准的 OSCAR 高 2.73 分。</li>
+<li>64K 长上下文：RULER 五任务均值 BF16 86.5，K4V4 85.9（只低 0.6 分）、K4V2 85.5、K2V2 85.6；SAW-INT4 84.3，OSCAR 73.1，TurboQuant K3V3 只有 10.9。</li>
+<li>KL 散度：WikiText-2 上约 4.41 比特/值时 SealKV 的 KL 是 1.6×10⁻³，SAW-INT4 在 4.25 比特时 3.3×10⁻³，NVFP4 在 4.50 比特时 1.34×10⁻²；2.41 比特/值时 SealKV 的 1.9×10⁻²，低于带校准的 OSCAR 在 3 比特量级的 3.8×10⁻²。</li>
+<li>多轮 Agent：Qwen3-Coder-30B-A3B 上，K4V4 在 SWE-bench Verified 上解决 22.6%，τ²-bench 航空与零售通过率 42.5% 与 35.5%，BF16 是 23.2%、43.0%、35.4%，KV 缓存内存少 3.6 倍；每个 SealKV 设置在三项上都打败 NVFP4。</li>
+<li>GPT-OSS 迁移：四比特 SealKV 在每项任务、每个模型上都与 BF16 差不到 1.6 分；GPT-OSS-120B 上 AIME-25 94.2%、32K 检索 83.0%（BF16：95.0% 与 83.9%），未改动的四比特基线只有 70.0-73.3% 与 48.2-61.1%；SealKV 在两个模型上都是四比特方法里 KL 散度最低的。</li>
+<li>BMS 的通用性：给 SAW-INT4、TurboQuant、NVFP4 加上 BMS，只多 0.25 比特/值，改善全部 30 个模型-量化器-指标组合；GPT-OSS-120B 上 AIME-25 涨 16.7-18.3 分、32K 检索涨 20.2-32.2 分；GPT-OSS-20B 上涨 4.6-8.8 分与 8.1-9.6 分；六个配置的 KL 散度都降 0.089-0.196。</li>
+<li>换码本：把 CPTC 换成 QTIP 的 1MAD 码本，同样 L=10，其余不动；两个码本单独用，KL 比在 SealKV 里面高 8.3 到 33.6 倍；在 SealKV 里面，两个码本在三个模型尺寸、AIME-26 与 GPQA-D 上都与 BF16 在噪声范围内一致。</li>
+<li>核性能：batch 32 时 SealKV 在 4K 上下文下比 BF16 FA3 快 2.1-2.3 倍，16K 到 1M 快 2.5-2.9 倍；比同形状的 CPTC 仅反量化注意力最多慢 10%；各载荷宽度的加速差不到 12%，K2V2 比 K4V4 少读 45% 的字节也一样，卡住这一步的是共享内存查表、不是 HBM 流量。</li>
+<li>端到端：16/32/64K 上下文、每请求生成 512 个 token，BF16 的 KV 池接近容量时 SealKV 快 1.6-1.7 倍；峰值收益随上下文增长，16K 下 2.35-2.65 倍，64K 下 2.81-3.44 倍；SAW-INT4 最多 1.38 倍，OSCAR 2 倍，TurboQuant K3V3 只有 0.24 倍；计入 prefill 的 H200 性能，首 token 延迟是 BF16 的 1.24-1.27 倍，生成 1K token 时端到端吞吐是 BF16 的 1.01-1.11 倍，生成 16K token 时是 1.98-2.53 倍。</li>
+<li>融合核设计：反量化值永不回 HBM 或共享内存，打包的码用异步拷贝暂存，每次码本查表直接给出 BF16 寄存器值、本身就是张量核操作数；2^L 个 CPTC 重建值只制表一次，表按 lane 在共享内存里复制，每项的 bank 等于读它的 lane，查表永不冲突、只花三条廉价硬件指令（移位、掩码、加载）；key 均值乘积每块只算一次，value 均值是每块一次秩 1 更新，BMS 在读时不加逐 token 指令。</li>
+</ul>
+<h2>分节</h2>
+<p>KV 缓存是长上下文推理的主成本 / 背景：格码量化与共享偏移（CPTC 质量与计算代价、相邻 token 共享的通道偏移）/ SealKV：封存、减均值、读码（一次解码步的解剖、封存整形、注意力直接读码）/ 评测（推理与检索、64K 长上下文、KL 散度、多轮 Agent、GPT-OSS 迁移、换码本、核性能与端到端服务）/ 相关工作 / 局限。</p>
+<h2>局限</h2>
+<ul>
+<li>主要系统瓶颈是软件里基于查表的重建：载荷比特越少，省下的 HBM 流量越多，但每值的共享内存查表省不掉，限制了进一步提速；AWS Trainium 4 在数据通路里按 FP4 吞吐原生解码 CPTC，这类硬件上解码开销消失，加速会更接近比特数的反比。</li>
+<li>评测集中在 Qwen3 家族与 GPT-OSS 两个模型家族；OSCAR 只有 Qwen3-8B 有校准数据。</li>
+<li>Prefill 封存用特化版 Viterbi 核，解码时封存调用 CPTC 的融合 Viterbi 核；首 token 延迟仍高于 BF16（1.24-1.27 倍），短生成下端到端吞吐优势很小（1K token 时 1.01-1.11 倍）。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>封存整块再编码：token 不必一到就编码，等块到齐再一次性编码，编码与最新 token 解耦、按层批量跑。</li>
+<li>短格码够用：在线编码不必照搬权重用的长窗口，窗口 L=16 缩到 L=10 只丢 0.14 有效比特、搜索量降 64 倍、码本放进片上。</li>
+<li>块均值相减：相邻 token 共享的逐通道偏移，旋转去不掉，封块后每块测一次均值并减掉；给已有量化器加上它也能受益。</li>
+<li>汇聚区保护：最靠前的少数 token 占注意力输出误差的大头，2 比特下前 16 个 token 只占 1.5% 缓存、38% 误差，值得留在 BF16。</li>
+<li>融合核直接读码：反量化发生在注意力内部、寄存器里，不写回 HBM；查表按 lane 复制、bank 对齐，避开共享内存冲突。</li>
+<li>格式与核协同设计：省下的内存只有配上对应的核才变成更快的服务，TurboQuant 存的字节更少、上游 vLLM 核解码却比 BF16 还慢。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
