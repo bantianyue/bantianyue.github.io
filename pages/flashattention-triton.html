@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>5 GB 到 32 MB：手写 Triton FlashAttention，把长上下文注意力塞进 6 GB 显存 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>5 GB 到 32 MB：手写 Triton FlashAttention，把长上下文注意力塞进 6 GB 显存</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://medium.com/@aniketm2598/flashattention-in-triton-up-to-1-7-faster-than-pytorchs-attention-on-a-laptop-gpu-e2c91e9b40cc">https://medium.com/@aniketm2598/flashattention-in-triton-up-to-1-7-faster-than-pytorchs-attention-on-a-laptop-gpu-e2c91e9b40cc</a></div>
+<h1>5 GB 到 32 MB：手写 Triton FlashAttention，把长上下文注意力塞进 6 GB 显存（4⭐，No.173）</h1>
+<ul>
+<li>原文：FlashAttention in Triton: Up to 1.7× Faster Than PyTorch's Attention on a Laptop GPU，Medium，Aniket Maheshwari</li>
+<li>原文链接：https://medium.com/@aniketm2598/flashattention-in-triton-up-to-1-7-faster-than-pytorchs-attention-on-a-laptop-gpu-e2c91e9b40cc</li>
+<li>收藏日期：2026-12-03</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、FlashAttention、Triton、注意力</li>
+</ul>
+<h2>一句话要点</h2>
+<p>FlashAttention 前向用 Triton 写成，在笔记本 RTX 3050（6 GB）上实测：序列 8,192、head 维 128 时 64 ms，PyTorch 内存高效 attention 要 97 ms；朴素实现存完整分数矩阵，4,096 token 就要多占 5 GB 显存，8,192 直接爆显存。序列 512 到 8,192，head 维 128 时比 PyTorch scaled_dot_product_attention 快 1.15–1.68 倍，head 维 64 时快 1.02–1.39 倍；序列 1,024 以上稳定在 17 TFLOP/s 左右，约是这块芯片 21.5 TFLOP/s 张量核上限的 80%。</p>
+<h2>为什么值得读</h2>
+<p>这是一篇在 6 GB 笔记本卡上把 FlashAttention 从原理写到实测的完整手记，不是框架文档的复述：先算清朴素 attention 为什么死在显存流量上（N×N 分数矩阵，32 head、N=4,096、FP16 时一个 S 就 1 GB），再用分块、融合、在线 softmax 三件套把 S 与 P 彻底赶出显存，然后逐行讲 Triton 核（FlashAttention-2 循环顺序、exp2 代替 exp、K 载入时就转置、FP32 累加配 FP16 相乘、因果跳过整块 tile、int64 偏移防回绕），最后拿出 4 张实测图与 23 个正确性测试。最有价值的是“离硬件有多近”一节：第一次测峰值被笔记本降频骗了（短突发测出 cuBLAS 只有 5.1 TFLOP/s，时钟才 210–735 MHz），连续跑满 25 秒后 17.9 TFLOP/s，精确的“占 cuBLAS 百分比”要把两个基准交错在同一次运行里测。手写核的每个细节都对应一个真实踩过的坑。</p>
+<h2>核心结论</h2>
+<ul>
+<li>问题不在 FLOPs，在字节：attention 的算术只有 4·N²·d FLOPs，GPU 算得动；拖时间的是 N×N 分数矩阵在显存里来回搬。32 head、N=4,096、FP16 时 S 一个矩阵就 1 GB，softmax 还要产出更多同尺寸的副本；朴素实现在 N=4,096 时要多占 5.1 GB 显存，6 GB 卡上只剩 Windows 把 GPU 显存页换到系统内存，时间从 N=2,048 时的 25 ms 跳到 N=4,096 时的 1,082 ms（4 倍工作量、43 倍时间）；N=8,192 时要 20 GB，直接失败。</li>
+<li>FlashAttention 三件套：分块（Q 按行分块、K/V 按 key 分块流过去，分数 tile 小到能留在寄存器与共享内存里）；融合（每块 tile 上算分数、算 softmax 的贡献、乘以 V，全在一个核里完成，tile 永不落 DRAM）；在线 softmax（每行 query 只留 m、l、o 三个运行值，新 tile 把最大值从 m_old 抬到 m_new 时乘以 α=exp(m_old−m_new) 修正，最后一除就是精确的 softmax(S)·V，不是近似）。</li>
+<li>小例子验证：分数 2 与 4、值 v₁=[1, 0]、v₂=[0, 1]，Tile 1 后 m=2、l=1、o=[1, 0]；Tile 2 后 α=e^(2−4)=0.135，l=1.135，o=[0.135, 1]，输出 o/l=[0.119, 0.881]，与直接 softmax([2, 4]) 一致。</li>
+<li>内核：一个 Triton 程序处理一个 (batch, head) 对的 BLOCK_M 行 query，循环跑完所有 key/value 块；FlashAttention-2 循环顺序让 m、l、o 整个循环留在寄存器里，O 恰好只写一次。细节：exp2 代替 exp（GPU 特殊函数单元原生算 2^x，log₂e 一次性折进分数 scale）；K 载入时就转置（tile 是 [D, BLOCK_N]，tl.dot 直接算 Q·Kᵀ）；FP32 累加、FP16 相乘（p 在 tl.dot 前刚好转 FP16，第二次 matmul 仍跑张量核）；因果 attention 跳过工作（(pid_m+1)·BLOCK_M 之后的 key 全在未来，循环到那里就停，跳过约一半 tile）；没有 NaN 的情况（第一个 tile 总是从 key 0 开始，每行都能看到 key 0，第一次迭代后 m_i 就是有限值）；int64 偏移（32 head × 8,192 token × 128 维约 3,350 万，64 个这样的序列一批就到 2³¹、32 位会悄悄回绕）；log-sum-exp 存下来（每行 m+log2(l) 是反向重算 softmax 唯一需要的额外状态）；块大小、warp 数与流水线级数由 triton.autotune 从 7 种配置里选。</li>
+<li>正确性：23 个测试与 FP32 参考实现对比，FP16 输出绝对容差 0.02，全过：head 维 64 与 128、因果与非因果；序列长度 64、128、1,000 与 1,031（最后一个 tile 部分越界）；长度 517 上四种块形状；分数在 400 附近（远超 FP32 里 exp 溢出的约 88）；存下来的 log-sum-exp 与 torch.logsumexp 对比；与 PyTorch 自己的 scaled_dot_product_attention 直接对比。</li>
+<li>结果（RTX 3050 6 GB 笔记本 GPU，20 个 SM，Ampere，Windows，PyTorch 2.11，Triton 3.9；32 head，FP16；时间是 triton.testing.do_bench 的中位数；对照是 PyTorch SDPA 内存高效后端，FlashAttention 后端没有 Windows 版）：head 维 128、N≥1,024 时非因果 1.5–1.7 倍、因果 1.3–1.5 倍；head 维 64 时 1.0–1.4 倍，N=1,024 时 PyTorch 的核基本打平。N=8,192、head 维 128 时 64 ms 对 97 ms；核在序列 1,024 以上稳定在 17 TFLOP/s 左右。</li>
+<li>离硬件有多近：第一次测峰值时 cuBLAS 在 2,048×2,048 FP16 matmul 上 5.1 TFLOP/s、6,144 时 13.1 TFLOP/s，按这个算 17 TFLOP/s 的核比硬件还快——问题出在测量上，短突发让笔记本 GPU 从没离开低功耗状态，时钟 210–735 MHz；300 次连续 8,192×8,192 FP16 matmul、约 25 秒工作量，跑到 17.9 TFLOP/s。能确定的是上限：FP16 输入 + FP32 累加时张量核每 SM 每周期 512 FLOPs，最高加速时钟 2.1 GHz 下是 21.5 TFLOP/s，核的 17 TFLOP/s 约是上限的 80%，真实比例更高（笔记本在持续负载下 hold 不住 2.1 GHz）。</li>
+<li>为什么 attention 能离张量核上限这么近：这块 GeForce Ampere 芯片上，FP32 累加的张量核只比常规 FP32 单元快约 2 倍（每 SM 每周期 512 对 256 FLOPs），A100 上这个比值是 16 倍；head 维 128 时每个 attention 分数花 512 张量核 FLOPs，每 SM 约一个张量核周期，而 softmax 工作约 10 次 FP32 操作加一次 exp2，在 128 条 FP32 通道上只是周期的一个零头。数据中心 GPU 上这个平衡完全不同，这也是 FlashAttention-3 与 -4 存在的一大原因。</li>
+<li>两个小发现：自调优器在 head 维 128 时选 BLOCK_M=128、BLOCK_N=32、4 个 warp——解释是寄存器压力（128 行 × 128 维 FP32 输出累加器 64 KB，128 个线程分已是每线程 128 个寄存器，128×64 分数 tile 还要再加 64 个；head 维 64 时累加器一半大，选 64 宽 key tile）；短序列更慢（N=512 时只有 11.7 TFLOP/s，每个程序只循环 16 个 key tile，载入 Q 与写出 O 的固定成本占更大份额；N=512 最初测出来是现在两倍的时间，是时钟问题不是核的问题）。</li>
+<li>下一步：同一个核用原生 CUDA 写（Part 2，mma.sync 张量核指令、ldmatrix、cp.async 流水线、swizzled 共享内存布局）；因果掩码只加在对角线 tile 上（现在因果行里每个 tile 都加掩码，拆成无掩码段与有掩码段应该能再快几个百分点）；decode attention 核（从分页 KV 缓存读 key 与 value）。</li>
+</ul>
+<h2>分节</h2>
+<p>问题不在 FLOPs，在字节 / FlashAttention 怎么工作 / 内核 / 正确性 / 结果 / 离硬件有多近 / 两个小发现 / 下一步。</p>
+<h2>局限</h2>
+<ul>
+<li>单卡、单模型配置的实测：笔记本 RTX 3050（20 个 SM）一块卡、32 head、FP16，结论（尤其是 softmax 相对 matmul 很便宜）绑定这块芯片的张量核/FP32 比值，数据中心 GPU 上平衡完全不同。</li>
+<li>峰值对比没有精确百分比：笔记本时钟随功率与温度一分钟一变，精确的“占 cuBLAS 百分比”要把两个基准交错在同一次运行里测，作者说 Part 2 之前补做，本篇没有。</li>
+<li>因果掩码还没拆段：现在因果行里每个 tile 都加掩码，连完全在对角线之下的 tile 也不例外，作者估计拆段能再快几个百分点，但本篇没测。</li>
+<li>只讲了前向：反向传播只提到存下来的 log-sum-exp 是唯一需要的额外状态，没有给反向核与数字；decode attention 核是下一步，不是本篇内容。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>attention 的瓶颈是显存流量，不是 FLOPs：N×N 分数矩阵一写进显存，时间就随 N² 走；不写 S、不写 P，额外显存就只剩输出本身。</li>
+<li>在线 softmax 是分块的前提：每行只留 m、l、o 三个运行值，新 tile 一到就用 α=exp(m_old−m_new) 修正，最后一除就是精确结果。</li>
+<li>exp2 代替 exp：GPU 特殊函数单元原生算 2^x，log₂e 一次性折进分数 scale，循环里每个指数都是一次 exp2。</li>
+<li>因果 attention 跳过整块 tile，不只是掩掉：(pid_m+1)·BLOCK_M 之后的 key 全在未来，循环到那里就停。</li>
+<li>int64 偏移防回绕：32 head × 8,192 token × 128 维约 3,350 万，64 个这样的序列一批就到 2³¹，32 位算术会悄悄回绕。</li>
+<li>测笔记本 GPU 峰值要先跑满时钟：短突发测出的 5.1 TFLOP/s 是低功耗状态，不是硬件不行；精确对比要把两个基准交错在同一次运行里测。</li>
+<li>寄存器压力决定 tile 形状：128 行 × 128 维 FP32 累加器已是每线程 128 个寄存器，key tile 减半到 32 才不溢出。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
