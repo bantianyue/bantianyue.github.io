@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SGLang Paged Experts：把 GPU 显存当成 MoE 专家的页缓存，16 GB 卡跑 167 GB 模型 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>SGLang Paged Experts：把 GPU 显存当成 MoE 专家的页缓存，16 GB 卡跑 167 GB 模型</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.lmsys.org/blog/2026-12-02-paged-experts">https://www.lmsys.org/blog/2026-12-02-paged-experts</a></div>
+<h1>SGLang Paged Experts：把 GPU 显存当成 MoE 专家的页缓存，16 GB 卡跑 167 GB 模型（4⭐，No.169）</h1>
+<ul>
+<li>原文：Paged Experts: Serving MoE Models Larger Than Your GPU in SGLang，LMSYS 博客</li>
+<li>原文链接：https://www.lmsys.org/blog/2026-12-02-paged-experts</li>
+<li>收藏日期：2026-12-03</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、KV 缓存、MoE</li>
+</ul>
+<h2>一句话要点</h2>
+<p>SGLang 给 MoE 推理加了分页：每层只把 K 个专家留在 GPU 显存里，其余全部放进 pinned host RAM，计算仍全部在 GPU 上；路由仍对全部 E 个专家打分，decide 与 copy 两个小内核在解码 CUDA 图里把缺失专家拷进最近最少用的槽位。16 GB 的 RTX 5070 Ti 上，48 GB 的 Qwen3-Next-80B-A3B NVFP4 以 116 tok/s 解码；再挂 NVMe 盘，167 GB 的 DeepSeek-V4-Flash 以 13.0 tok/s 跑起来。分页层与不分页逐比特一致，GSM8K 不变。</p>
+<h2>为什么值得读</h2>
+<p>这是把操作系统分页思想落到 MoE 推理上最干净的一篇：专家是固定大小的权重块，token 要么整块读、要么不读，天生就是一页；缺失就是缺页，GPU 在解码步的 CUDA 图里自己处理缺页，CPU 上什么都不算。机制完整可抄：两处存放（GPU 槽位加 host store）、decide/copy 双内核、K 的自动选取、超过 K 的分波次、NVMe 第三层；每一步都有实测数字锚定（缺失率、拷贝字节、内核时间拆分、链路带宽不等式），不是只讲想法的设计稿。适合对照自己的 MoE 服务检查：显存不够时，是把专家放 host RAM 分页，还是放 CPU 上算。</p>
+<h2>核心结论</h2>
+<ul>
+<li>分页做法：每层 MoE 在 GPU 上只留 K 个槽位，全部专家放 pinned host RAM 里的 host store；路由仍对全部 E 个专家打分，decide 内核把路由专家与槽位对照，常驻专家就地使用，缺失的经 PCIe 拷进最近最少用专家的槽位，层自己的融合 MoE 内核在槽位上跑，不必改写。</li>
+<li>实测：16 GB RTX 5070 Ti 上，Qwen3-30B-A3B GPTQ-Int4（17 GB）K=91/128 时 241.5 tok/s，Qwen3-Next-80B-A3B NVFP4（48 GB）K=99/512 时 116.2 tok/s，Qwen3-30B-A3B FP8（31 GB）K=44/128 时 113.0 tok/s，gpt-oss-20b MXFP4（14 GB）K=28/32 时 173.5 tok/s；DeepSeek-V4-Flash（167 GB）经 NVMe 第三层 K=8/256 时 13.0 tok/s，Qwen3.8-Flash-Next-FP8（186 GB）14.9 tok/s；8 GB 笔记本上 Qwen3-Next 16.2/16.5 tok/s。</li>
+<li>取舍：KV 缓存越大，常驻专家越少、解码越慢（Qwen3-30B GPTQ：10,240 token 缓存留 K=91，241.5 tok/s；完整 40,960 token 上下文留 K=62，218.3 tok/s；4 个 16,384 token 请求留 K=44，183.1 tok/s）；SGLang 按 KV 缓存分配完剩下的显存自动选 K。</li>
+<li>成立的原因：token 每层只读 top-k 个专家（Qwen3-30B 每层 128 个里读 8 个，13.9 GiB 里只读 0.87 GiB），连续 token 反复命中同一批；K=91/128 时缺失率 0.8%，均匀路由预测 28.9%，集中因子 36 倍；每 token 只拷 3.06 个专家（7.4 MB），一步 4.376 ms 里占 0.195 ms（4.5%）。</li>
+<li>链路不等式：显存读 843 GB/s，PCIe 5.0 读 52.8 GB/s，慢 16 倍；只有 token 不读的权重才能离卡。分页赢 CPU 卸载的条件是 (1 − K/E) / m &gt; B_cpu / B_link；实测集中因子 6.5–36，链路接近内存速度时分页赢；短提示 TTFT 是 CPU 卸载占优的地方（预填充路由到几乎每个专家）。</li>
+<li>decide 与 copy：两个小内核都在 GPU 上、收进解码 CUDA 图；decide 写拷贝清单与槽位 id，copy 直接从 GPU 读 pinned host 内存；CPU 出局后，decide 顺带写 MoE 内核输入，分页层图从 21 个节点减到 10 个，Qwen3-30B GPTQ 解码快 10.3%。</li>
+<li>分波次：预填充 chunk 或超过 K // top_k 个请求的解码批量，路由到的不同专家比槽位多，按每波至多 K 个专家分波次跑；每波返回已按路由权重加权的（token，专家）输出，全部波次写进一个 buffer，最后求和只跑一次，结果不依赖分波方式。</li>
+<li>NVMe 第三层：每层三个层级（GPU 槽位 K 个、pinned host 行 R 个、NVMe 文件里全部）；只在盘上的专家经一次 O_DIRECT 读进 host 行，再拷进槽位。三条教训：绝不写回（每次移动单向，解码快 24.9%）、磁盘读也别让 CPU 进这一步（GPU 规划内核加 host 线程并行读盘，比把这一步重放一遍快 33%）、预填充读整层（一个提示约 93 GB，TTFT 就是磁盘速度下的那次读，约 1.5k token 提示 8.88/8.91 秒）。</li>
+<li>正确性：bf16、FP8、INT8 专家的分页层与不分页层逐比特一致；Marlin 内核本身跑与跑之间不可复现，改按字节核对（83,850 次检查 0 次不匹配），再加 GSM8K（Qwen3-30B GPTQ 0.938、FP8 0.951、Qwen3-Next 0.954、gpt-oss-20b 0.950；DeepSeek-V4-Flash 0.98、Qwen3.8 0.965）。</li>
+<li>测量方法：解码是预热后单请求、K 自动选、内存层留 10,240 token KV 缓存；TTFT 取短 ShareGPT 提示与约 1,470 token 自然提示的中位值；四条规则（第一个配置最后重测、清页缓存丢预热、用自然提示、两个仪器的比值不是一次测量）。</li>
+</ul>
+<h2>分节</h2>
+<p>思路：把 GPU 显存当成专家的缓存 / 实测结果：16 GB 卡上的七档模型 / 为什么行得通：复用、字节、链路三条事实 / 五个组件：两处存放、内核不知情、图内双核、分波次、NVMe 第三层 / 上手试试：一条命令加三档配置 / 怎么测的：机器、配置与四条规则。</p>
+<h2>局限</h2>
+<ul>
+<li>正文引用的 SGLang PR 编号已按规则删去，追踪具体实现需回原文链接查阅。</li>
+<li>批量是另一回事：一次一个流的结论不搬到批量上，批量按全部请求的专家并集付一次账。</li>
+<li>性能 sweep 每个点是一次运行（a/b 两次的只在表里标出），未给多次运行的方差；GSM8K 只作 sanity check，不是全面精度评估。</li>
+<li>要求单卡：暂不支持推测解码、张量并行或专家并行；磁盘层要 x86-64 host 与 safetensors checkpoint、每个专家一个 tensor。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>专家即页：固定大小、整块读或不读的权重块天生适合分页；缺失就是缺页，分页只决定放哪里、不决定跑哪些。</li>
+<li>GPU 自己处理缺页：decide 与 copy 两个小内核收进解码 CUDA 图，CPU 不等决策、不进这一步。</li>
+<li>K 是选择不是常数：按 KV 缓存分配完剩下的显存自动选 K，上下文、并发与模型大小之间直接换算。</li>
+<li>集中因子决定分页是否成立：路由越集中，拷贝越少；均匀路由下分页没有意义。</li>
+<li>绝不写回：host store 与磁盘文件里每个专家都有，腾出的槽位直接覆盖，移动变单向。</li>
+<li>预填充读整层：分块预填充每块重读一层，一个提示一块。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
