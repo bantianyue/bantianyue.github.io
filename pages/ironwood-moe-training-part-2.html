@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DeepSeek-V3 在 Ironwood 上训到 8,192 卡：batch-split 调度藏住全部通信 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>DeepSeek-V3 在 Ironwood 上训到 8,192 卡：batch-split 调度藏住全部通信</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://developers.googleblog.com/benchmarking-moe-training-on-ironwood-part-2-pursuing-peak-performance/">https://developers.googleblog.com/benchmarking-moe-training-on-ironwood-part-2-pursuing-peak-performance/</a></div>
+<h1>DeepSeek-V3 在 Ironwood 上训到 8,192 卡：batch-split 调度藏住全部通信（4⭐，No.172）</h1>
+<ul>
+<li>原文：Benchmarking MoE Training on Ironwood, Part 2: Pursuing peak performance，Google Developers Blog</li>
+<li>原文链接：https://developers.googleblog.com/benchmarking-moe-training-on-ironwood-part-2-pursuing-peak-performance/</li>
+<li>收藏日期：2026-12-03</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（训练）</li>
+<li>标签：并行策略（训练）、MoE、batch-split、Ironwood、TPU、Kernel 优化</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Google 在 Ironwood（第七代 TPU）上跑 DeepSeek-V3 671B 预训练，2,048、4,096、8,192 卡分别达到每卡每秒 4,997、4,790、3,689 token，EMFU 57%、55%、45%。卡越多、每卡的活越少：8,192 卡下每设备每步只处理 1 条序列，权重 all-gather 与 token dispatch/combine 都藏不进一层计算。解法是 batch-split 调度：把一步切成两个交错的 microbatch，一路的 token 在传、另一路的 TensorCore 在算，再把下一层的 microbatch 0 注意力移到当前层末尾，TensorCore 空闲全部消除；最终分片是 EP=16、2D FSDP、token 与权重走不相交的链路与 SparseCore。</p>
+<h2>为什么值得读</h2>
+<p>这是 Ironwood MoE 训练基准的第二篇（Part 1 讲 FP8 量化与定制核、扩到 8,192 卡），专门讲强扩展下通信怎么藏：不是调几个并行度数字，而是把一层 MoE 的依赖链拆开重排——权重预取、切 microbatch、交错、移位，四步各解决一个暴露点，每步都有手绘调度图对照。实现细节也都给了：八个阶段加优化屏障、token 与权重集合通信各钉一个 SparseCore、手写跨 58 层 MoE 的流水线 scan、以及一个只重排指令不改数值的自定义 XLA 后调度变换。通信藏住之后，内存与算力三板斧（ragged 缓冲区按实际 token 定尺寸、token 铺成整 tile 一次 DMA、数据搬运融进 GMM 与 attention 核）各自有明确的收益数字。强扩展做到 8,192 卡、每卡 1 条序列还能维持 45% EMFU，这个量级的实测调度配方很少公开。</p>
+<h2>核心结论</h2>
+<ul>
+<li>强扩展的矛盾：全局批次固定、卡数翻倍，每卡算力在降、通信量几乎不变；8,192 卡下每设备每步只处理 1 条序列（PDBS 为 1），权重 all-gather 与 token dispatch/combine 都藏不进一层计算，单卡吞吐下滑。</li>
+<li>两种通信都得藏：权重通信（FSDP all-gather，专家权重占模型大头，代价不随 PDBS 变小而变小）；token 通信（EP dispatch 与 combine，在关键路径上，没重叠上的部分直接拖住 TensorCore）。压一种会抬另一种：EP 度数越高，每设备要 all-gather 的权重越少，但 token 要跨更大的设备组走多跳。</li>
+<li>batch-split 调度四步：第 1 步单序列无流水线，TensorCore 在等权重或 token 通信时空闲；第 2 步跨层流水线式预取权重，当前层计算时 SparseCore 1 预取下一层权重，权重停顿消失；第 3 步把每设备的一批切成两个 microbatch，先后跑，换来两条互不依赖的链；第 4 步交错、错开一个阶段，一路的 token 在传、另一路的 TensorCore 在算，只有 microbatch 1 的 combine 还露在外面；第 5 步把下一层的 microbatch 0 注意力移到当前层末尾、在 microbatch 1 combine 期间执行，TensorCore 空闲全部消除。</li>
+<li>最终分片方案：EP=16 跨 X 轴与每芯片的两个 chiplet（X 方向 8 芯片乘 2 个 chiplet；EP 跨 chiplet 不花额外 ICI 流量，还让每个专家在每设备上看到的 token 翻倍）；2D FSDP 跨 Y、Z 轴（8,192 卡时 1,024 路，两条轴给权重集合通信两倍 ICI 带宽）；链路不相交（token 走 X 轴与 D2D 链路，权重走 Y、Z 轴）；dispatch 是 token all-gather、combine 是 reduce-scatter，负载不均拖不垮调度。</li>
+<li>PDBS 为 1 的 attention 处理：每设备只有 1 条序列可切成两个 microbatch，所以每个 microbatch 是半条序列，两个 microbatch 必须来自不同序列；attention 需要整条序列，做法是把 attention head 分到每芯片的两个 chiplet 上，在 D2D 链路上 all-gather 压缩后的 attention latent，每个 chiplet 算 128 个 head 里的 64 个。</li>
+<li>实现四件事：阶段排序（每层前向切成八个阶段、中间放优化屏障，XLA 保持阶段顺序、阶段内自由调度融合）；核分配（EP token 集合通信跑 SparseCore 0，FSDP 权重集合通信跑 SparseCore 1，各钉一个 SparseCore、不互相排队）；FSDP 流水线（手写跨 58 层 MoE 层的流水线 scan，每层显式 all-gather 下一层权重、经 scan carry 传下去，反向用自定义 VJP 做梯度 reduce-scatter 流水线化；每 scan 步跑两层做 double buffering、省掉 buffer 拷贝）；最大重叠（自定义 XLA 后调度变换，在 XLA 调度器之后跑、只重排指令不改数值：集合通信随准备 payload 的廉价操作尽早启动、随消费者尽量晚结束；每个 SparseCore 上的启动顺序等于结果被需要的顺序）。</li>
+<li>HBM 容量：dropless MoE 的 ragged 激活缓冲区按最坏情况定尺寸太占内存（EP=16 时每设备每缓冲区按平均 token 负载的 16 倍定尺寸）。迭代式 MoE 把 gather、专家 matmul 与 scatter 按可调 token 数分块跑，缓冲区调到平均负载的 3 倍，实际运行里从来不需要循环；58 层共用一个共享 ragged 激活 bank，每层只在运行偏移处写有效行，bank 按每层平均负载的 1.2 倍定尺寸（溢出时进暂存区、反向重算，实际没发生过）。</li>
+<li>HBM 带宽：token 存成 2D [B, D] 时，一个 (8, 128) tile 装 8 个不同 token 的切片，搬一个 token 要跨步内存操作与重排；改存 [B, D/128, 128] 后每个 token 是一段连续的整 tile，搬它是一次 DMA；token 变成整 tile 后，gather 与 scatter 在 TensorCore 上跑比在 SparseCore 上高效。另外：ragged 缓冲区分配时不初始化、每个 MoE 操作都 ragged，什么都不碰填充；缓冲区带成 [N/8, 8, D] 强制 (8, 128) tiling，在核内部 reshape 回 2D 几乎免费。</li>
+<li>TensorCore 时间：融合专家核——第一个 GMM 直接从 dispatch 后的 token 收集输入行，做 SwiGLU、路由权重与 FP8 量化后写进激活 bank；第二个在写出时做 top-k scatter-add；置换后的 token 缓冲在 HBM 里不存在。MLA 方面：query 与 key 的 head 尺寸 192、value 128，迫使 splash attention 用非方形 tile，做法是把对角跳过扩展到非方形 tile、反向让 query 梯度在片上累加跳过被掩掉的工作；query、key、value 的上投影换成融合核，在片上做归一化、量化到 FP8、加旋转位置编码，直接按 splash attention 消费的布局写出、不转置。</li>
+<li>结果：DeepSeek-V3 671B 在 2,048、4,096、8,192 块 Ironwood 芯片上，每卡每秒 4,997、4,790、3,689 token，EMFU 57%、55%、45%，每次运行都在一个 ICI 域内。</li>
+</ul>
+<h2>分节</h2>
+<p>概览 / batch-split 调度（为什么需要、4 步）/ 最终分片方案 / 实现这套调度（阶段排序、核分配、FSDP 流水线、最大重叠）/ 推向峰值性能（HBM 容量、HBM 带宽、TensorCore 时间）/ 总结。</p>
+<h2>局限</h2>
+<ul>
+<li>数字是 Google 自家基准：DeepSeek-V3 671B 在 Ironwood 上的单模型、单配置结果，EMFU 定义与测量口径是 Google 自己的，没有第三方复现或跨硬件对照。</li>
+<li>实现细节绑定 JAX/XLA 与 Ironwood 硬件：八个阶段、SparseCore 钉核、自定义 XLA 后调度变换、手写流水线 scan，都是 TPU 栈上的做法，搬到 GPU/NCCL 栈要重新实现。</li>
+<li>反向传播只给了方向：文中说反向用类似模式反过来跑、把权重梯度 reduce-scatter 流水线化，没有给反向的调度图与数字。</li>
+<li>致谢与代码链接在原文末尾：实现在 MaxText 里，文中没有给出具体文件路径与复现命令。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>一条流藏不住通信时，交错两条：算力与通信是一条依赖链时，TensorCore 得在 token 在途时空闲；把 batch 切成两个交错的 microbatch，一路的通信藏进另一路的算力下面。</li>
+<li>权重预取要跨层：权重在训练步开始时就已知，当前层计算时预取下一层权重，权重停顿直接消失；反向同理做梯度 reduce-scatter 流水线化。</li>
+<li>集合通信的启动顺序等于结果被需要的顺序：每个 SparseCore 是 FIFO，先启动结果用得更晚的那个会让用得更早的那个排队拖住 TensorCore。</li>
+<li>ragged 缓冲区按实际存在的 token 定尺寸：dropless MoE 不必等于最坏情况的缓冲区，MoE 计算分块跑、激活存进全部层共用的一个 bank，填充小到能把激活存在 HBM 里、不用在反向重算。</li>
+<li>token 对齐到整 tile：把 token 存成 [B, D/128, 128]，每个 token 是一段连续的整 tile，一次 DMA 就能搬走，不用跨步内存操作与重排。</li>
+<li>数据搬运融进计算：matmul 周围每个 gather、scatter 与量化步骤都是一次往返 HBM，把这些步骤融进 GMM 与 attention 核，数据离 TensorCore 更近。</li>
+<li>token 与权重流量走分开的链路与分开的核：batch-split 调度下 token 链路几乎一直在忙，权重流量不上去就不会争用。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
