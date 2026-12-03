@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Prefill 与 Decode 拆开跑：反聚合推理省在哪、贵在哪、什么时候值得拆 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Prefill 与 Decode 拆开跑：反聚合推理省在哪、贵在哪、什么时候值得拆</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://medium.com/@akalanka.jayalath/prefill-decode-and-the-split-what-disaggregated-inference-means-for-your-gpu-fleet-6d89c061be0d">https://medium.com/@akalanka.jayalath/prefill-decode-and-the-split-what-disaggregated-inference-means-for-your-gpu-fleet-6d89c061be0d</a></div>
+<h1>Prefill 与 Decode 拆开跑：反聚合推理省在哪、贵在哪、什么时候值得拆（4⭐，No.171）</h1>
+<ul>
+<li>原文：Prefill, decode and the split: what disaggregated inference means for your GPU fleet，Medium，Akalanka Jayalath</li>
+<li>原文链接：https://medium.com/@akalanka.jayalath/prefill-decode-and-the-split-what-disaggregated-inference-means-for-your-gpu-fleet-6d89c061be0d</li>
+<li>收藏日期：2026-12-03</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、反聚合推理、KV 缓存</li>
+</ul>
+<h2>一句话要点</h2>
+<p>12 月 1 日同一天，AWS 发布 Trainium3SR（Trainium3 做 prefill、新 SRAM 芯片做 decode，Ergo 从约 400 token/s 到最高 2,200 token/s），Cerebras 与 NVIDIA 联合发布 GB300 NVL72 做 prefill、CS-3 做 decode 的系统；两家押的是同一件事：反聚合推理——把 LLM 推理的 prefill 与 decode 分到不同机器上跑。拆开能赢，但要付搬 KV 缓存的账：32K 提示的 KV 缓存，Llama 3.1 8B 是 4.3 GB、Qwen3-32B 是 8.6 GB、Llama 3.1 70B 是 10.7 GB；InfiniBand 上搬运只要几十毫秒，普通以太网上小模型搬缓存比算它还慢。先分开量、修好路由、数字说了算再拆。</p>
+<h2>为什么值得读</h2>
+<p>这是给跑 GPU 机队的人写的反聚合推理实操指南，不是芯片发布稿：讲清为什么拆（两个阶段瓶颈不一样）、12 月 1 日到底宣布了什么、拆的代价怎么算（给出公式与假设，每 token KV 缓存字节数 = 2 × 层数 × KV 头数 × 头维度 × 每值字节数）、以及在自己已有的 GPU 上判断是否受益的办法（三步走：分开量、修路由、再拆）。数字都有来源与假设：AKS 团队用 KV 感知路由把平均 TTFT 从 53.9 秒降到 2.7 秒；Splitwise 2024 年同样成本与功耗下吞吐 2.35 倍；DistServe 延迟目标内服务请求数最多 7.4 倍。结论克制：拆分不会凭空造出算力，赢在原来的一套共享配置对流量是糟糕的折中，赢得最多的地方在尾部。</p>
+<h2>核心结论</h2>
+<ul>
+<li>两个阶段的瓶颈不一样：prefill 一次读完整段提示、建 KV 缓存，每次加载的权重被用几千次，受算力约束，定首 token 延迟（TTFT）；decode 一个 token 一个 token 地生成，每 token 把全部权重与 KV 缓存再读一遍，受内存带宽约束，定 token 间延迟（ITL）。</li>
+<li>共享池的冲突：常规部署里两个阶段共用同一批 GPU，一个 30,000 token 的提示一到，同一副本上正在生成 token 的每个用户都要等它处理完；分块 prefill 有帮助，但两个阶段仍争同一份算力、内存与批次槽位，而且只能为两者共用一套并行与批处理设置。</li>
+<li>反聚合的做法：prefill 在一池加速器上跑，decode 在另一池上跑；prefill 建好的 KV 缓存经网络送到 decode worker，后者继续生成；每池按自己的瓶颈定规模、调参数，甚至用不同的硬件。</li>
+<li>Agent 让拆分更重要：Agent 循环每步重发大段系统提示、工具定义、对话与上一个工具返回的东西，prefill 多、回来的却常常只是一个短工具调用；推理模型在回答前生成很长的思考 token 串，纯 decode；同一支机队同时见到偏重某一阶段的请求，一池共享配置总有一部分流量用着调错的配置。</li>
+<li>12 月 1 日的发布：AWS Trainium3SR，每套系统 512 GB SRAM、41 PB/s 带宽，Ergo 从 Trainium3 单独约 400 输出 token/s 到配上 Trainium3SR 最高 2,200 token/s，有限预览中，没公布单芯片规格或价格；Ergo 需要的内存超过一套 Trn3SR 系统装得下的量，真实部署要跨几套系统。Cerebras 与 NVIDIA：GB300 NVL72 机架做 prefill，CS-3 做 decode，NVIDIA Dynamo 负责缓存感知路由、缓存分层与调度，Cerebras KVPortal 用 RDMA over RoCE 搬 KV 缓存；今年内上 Cerebras Cloud，承诺“每兆瓦更大吞吐”，没公布基准。</li>
+<li>SRAM 对 HBM 的交易：一套 Trn3SR 系统读内存比整套 72 GPU 的 GB300 机架快约 70 倍，但只装约四十分之一的量；prefill 要算力与长上下文的空间，这笔交易不划算；decode 反复读同一批权重，划算；前提是两个阶段已经分开。</li>
+<li>反聚合系统的四个活动部件：懂 KV 缓存的路由器（跟踪哪个 worker 留着哪些前缀，发到提示已缓存最多的地方；Dynamo 与 llm-d 都有）；为算力调优的 prefill 池（更高张量并行缩短长提示 TTFT，更大提示 token 批次）；KV 缓存的快路径（NIXL 库，RDMA over InfiniBand、EFA 或 RoCE，GPU 直接拷内存）；为带宽调优的 decode 池（大批在途请求，大量内存给 KV 缓存）。生产上另有缓存分层（CPU 内存、本地 SSD、对象存储）与分别扩缩两池的规划器：AKS 团队的 Dynamo 例子里，Qwen3-32B FP8、目标 500 毫秒 TTFT 与 30 毫秒 ITL，200 个用户同时发 4,000 token 提示的突发让规划器把 prefill worker 翻倍，decode 保持 1 个。</li>
+<li>搬 KV 缓存的账：BF16 下每 token KV 缓存，Llama 3.1 8B 128 KiB、Qwen3-32B 256 KiB、Llama 3.1 70B 320 KiB；32,000 token 提示留下 4.3、8.6 与 10.7 GB 要搬（假设每块 H100 约 400 TFLOPS 有效 BF16 工作，约峰值 40%，无前缀缓存命中）。70B 的 10.7 GB 经 8 条 400 Gb/s InfiniBand 约 27 毫秒，相对算它约 1.9 秒；引擎还逐层流式发送，藏起其中大部分。普通以太网上：Llama 3.1 8B 单条 100 Gb/s 搬 0.34 秒，比算它（约 0.25 秒）还慢；Qwen3-32B 搬 0.69 秒、算它约 1 秒；Llama 3.1 70B 搬 0.86 秒、算它约 1.9 秒。经验法则：模型越大、网络越快，反聚合看起来越好；没有 RDMA 的虚拟机上的小模型，用共享池上的分块 prefill 更好。</li>
+<li>今天就能用软件做：NVIDIA Dynamo（反聚合服务、KV 感知路由、基于 SLO 的规划器、部署前建议比例与并行度的分析器；在 AKS 上跑在带 InfiniBand 的 ND 系列虚拟机上）；llm-d（围绕 vLLM 的 Kubernetes 原生项目，prefill 与 decode 各有 pod，KV 传输用 NIXL）；vLLM 自己的反聚合 prefill（文档仍标实验性）。</li>
+<li>三步走：第一步分开量两个阶段，vLLM 给两个阶段分别导出 Prometheus 直方图，查 95 分位 TTFT 与 ITL、prefill 占请求时间的份额、输入输出 token 比、前缀缓存命中率，再按真实流量重放负载（Agent 负载：长输入、短输出、真实并发）。第二步先修路由：AKS 团队在 4 台 H100 节点上用 Qwen3-32B 重放约 23,000 条真实 Agent trace 的请求，从轮询换成 Dynamo 的 KV 感知路由，平均 TTFT 从 53.9 秒降到 2.7 秒，完全没做反聚合。第三步数字说了算再拆：在一部分流量上试反聚合部署，让分析器提 prefill-decode 比例，拿每请求成本与尾部延迟跟共享池比，别只看峰值吞吐。</li>
+<li>证据：Splitwise（微软研究院，2024）用两条微软 LLM 服务的 trace，同样成本与功耗下吞吐 2.35 倍，或吞吐 1.4 倍、成本低 20%；DistServe（同年）测到延迟目标内服务的请求数最多 7.4 倍。AWS 测到 llm-d 在 B200 上每秒 token 数最多高 70%，输入输出各 1,024 token，收益随并发增长。vLLM 文档说得很直白：反聚合 prefill“不提高吞吐”，真正的价值是分开控制 TTFT 与尾部 ITL。</li>
+<li>决策法：反聚合是给大模型、长提示、高并发与严格延迟目标准备的工具，跑在能快速搬 KV 缓存的网络上；小模型、几块 GPU 的部署，分块 prefill 加一个好路由器就能拿到大部分收益。买新硬件前先走七项检查清单：TTFT 与 ITL 分开当 SLO 跟踪（95 与 99 分位、按模型）；量输入输出 token 比与 prefill 占的时间份额（真实流量）；查前缀缓存命中率，共享长前缀就先修路由；确认分块 prefill 开着且调过（当前 vLLM 默认开启）；算每 token 的 KV 缓存大小，确认网络搬它比重新算它快；跑反聚合试点比每请求成本与尾部延迟；到这一步再比专用 decode 硬件，按延迟目标下的每百万输出 token 定价比，别按单芯片比。</li>
+</ul>
+<h2>分节</h2>
+<p>一次请求，两个完全不同的活 / 为什么现在更重要：Agent / 12 月 1 日宣布了什么 / 反聚合怎么工作 / 没人放进幻灯片的成本：搬 KV 缓存 / 今天就能在 AKS 上用软件做（分开量、先修路由、再拆）/ 证据怎么说 / 什么时候划算、什么时候不划算 / 买新硬件前的检查清单 / 还要盯什么。</p>
+<h2>局限</h2>
+<ul>
+<li>两家硬件公告都没带独立数字：Trainium3SR 在 Amazon 自家模型之外的基准、以及 Cerebras 与 NVIDIA 系统在大家已经在跑的模型上的基准，都还没公布；两家都没公布每百万 token 的价格。</li>
+<li>作者没有跑新基准：事实来自厂商公告、AKS 工程博客、vLLM 文档与已发表研究；自己的算术给出公式与假设（每块 H100 约 400 TFLOPS 有效 BF16 工作、无前缀缓存命中），数字是估算。</li>
+<li>结论是条件性的：拆分不提高吞吐（vLLM 文档原话），真正的价值是分开控制 TTFT 与尾部 ITL；收益随模型大小、网络与流量配比变化很大。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>prefill 与 decode 分开看：TTFT 与 ITL 是两个不同的 SLO，分开量、分开调；一个“每秒 token 数”会掩盖哪个阶段慢。</li>
+<li>先修路由再拆：前缀缓存命中率低、流量又共享长前缀时，KV 感知路由本身就能把平均 TTFT 从 53.9 秒降到 2.7 秒。</li>
+<li>搬缓存的账要先算：每 token KV 缓存字节数 = 2 × 层数 × KV 头数 × 头维度 × 每值字节数；网络搬它比重新算它快，拆才成立。</li>
+<li>模型越大、网络越快，拆越划算；没有 RDMA 的虚拟机上的小模型，分块 prefill 更好。</li>
+<li>试点比峰值吞吐：拿每请求成本与尾部延迟跟共享池比，别只看峰值吞吐。</li>
+<li>专用 decode 硬件按每百万输出 token 定价比，别按单芯片比。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
