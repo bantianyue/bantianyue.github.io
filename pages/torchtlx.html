@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PyTorch TorchTLX：架构专用 TLX 核接进 TorchInductor，模板最高快 1.2 倍、融合最高快 1.5 倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>PyTorch TorchTLX：架构专用 TLX 核接进 TorchInductor，模板最高快 1.2 倍、融合最高快 1.5 倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://pytorch.org/blog/torchtlx/">https://pytorch.org/blog/torchtlx/</a></div>
+<h1>PyTorch TorchTLX：架构专用 TLX 核接进 TorchInductor，模板最高快 1.2 倍、融合最高快 1.5 倍（4⭐，No.174）</h1>
+<ul>
+<li>原文：TorchTLX，PyTorch 官方博客</li>
+<li>原文链接：https://pytorch.org/blog/torchtlx/</li>
+<li>收藏日期：2026-12-04</li>
+<li>星级：4⭐</li>
+<li>主题：训练框架</li>
+<li>标签：训练框架、TorchInductor、TLX、Triton、GEMM、FlexAttention、融合</li>
+</ul>
+<h2>一句话要点</h2>
+<p>TorchTLX 把架构专用的 TLX 核与更丰富的融合能力带进 TorchInductor，覆盖 NVIDIA Hopper、Blackwell 与 AMD Instinct MI300X、MI350X、MI450X。架构专用 TLX 核以 Jinja 模板接进 Inductor，allow 模式下与 ATen、原生 Triton 竞争，模板带来最高 1.2 倍加速；再把模板周围的融合向架构感知存储、调度感知、跨阶段片上保留、约简感知四个方向扩展，融合带来最高 1.5 倍加速。模型代码不用改，TORCHINDUCTOR_TLX_MODE=allow 或 force 即启用。</p>
+<h2>为什么值得读</h2>
+<p>这是 PyTorch 官方讲编译器如何接纳架构专用核最完整的一篇：不是只给一个开关，而是把“核怎么进来、融合怎么长出来、编译器怎么决定划不划算”三层一次讲透。模板层讲清了 Jinja 模板如何把 TLX 核挂进 Inductor 的候选、自动调优与离线参数；融合层给了四个可复用的机制（epilogue 存储归属分离、pre-drain 预取、跨约简阶段的片上保留、约简感知 epilogue），每个都有具体数字锚定（48.6 微秒到 36.5 微秒、12 MiB 读写省掉、1.17 倍原型到通用机制）；选型层讲清了三道安全检查（融合感知选型、warm-cache 重测、生命周期检查），包括全局边距会把 1.47 倍压到 1.05 倍这种反直觉的教训。适合对照自己的编译器工作检查：专用化应该收进哪条边界、融合的收益与风险各由谁来判断。</p>
+<h2>核心结论</h2>
+<ul>
+<li>接入方式：架构专用 TLX 核以 Jinja 模板集成进 TorchInductor；allow 模式下，符合条件的模板与 ATen（cuBLAS、hipBLASLt）及原生 Triton 候选竞争，候选资格按架构、数据类型、布局、对齐与形状判定；形状启发、自动调优与离线调好的参数共同决定配置。</li>
+<li>覆盖范围：GEMM（mm、addmm、bmm）与 FlexAttention（前向、反向），横跨 NVIDIA Hopper、Blackwell 与 AMD MI300X、MI350X，各有架构相关的专用化；AMD MI450X 的 TLX FlashAttention 核经由已有的 FlexAttention 模板钩子集成，支持 FP16、BF16 前向注意力、稀疏掩码与分数修改。</li>
+<li>模板实测（相对厂商库或原生 Inductor 的几何平均加速比）：B200 mm 1.14 倍（24 形状）、B200 FlexAttention 前向 1.08 倍（32 形状）、H100 mm 1.04 倍（7 形状）、MI300 mm 1.14 倍（37 形状）、MI300 addmm 1.07 倍（8 形状）、MI350 mm 1.13 倍（26 形状）、MI350 addmm 1.22 倍（27 形状）、MI350 bmm 1.24 倍（25 形状）、MI350 FlexAttention 前向 1.17 倍（72 形状）、MI350 FlexAttention 反向 1.11 倍（72 形状）。</li>
+<li>融合四层：架构感知存储的 epilogue 融合（compute_epilogue 钩子：Inductor 生成融合计算，TLX 模板保留 SMEM 暂存、同步与异步存储的控制）；schedule-aware 融合（MI350X warp 流水线 GEMM 的 pre-drain 预取钩子，把与累加器无关的 epilogue 操作数加载提前到 drain 之前，与剩下的 NUM_BUFFERS-1 次 MFMA drain 迭代重叠）；跨阶段片上保留（双 LayerNorm 的中间结果 z 留在 AMD LDS 或 NVIDIA SMEM 里跨过行约简）；约简感知计算（GEMM epilogue 同时写输出与每行 FP32 部分统计，生成的消费者合并后完成归一化）。</li>
+<li>跨阶段片上保留实测：H100 上双 LayerNorm 的 z 留在 SMEM 里，省掉 12 MiB 全局内存写与随后的 12 MiB 读，核时间从 48.6 微秒降到 36.5 微秒（1.33 倍加速）；保留后的核经由 Inductor 的 MultiKernel 选型与原实现竞争。</li>
+<li>从原型到通用：addmm+LayerNorm、RMSNorm 的模式专用路径（语义自定义算子降到 TLX 子图模板）在 MI350X 上做到约 1.17 倍加速；随后通用化为直接从 Inductor Loop IR 识别被整行求和或 Welford 约简消费的 GEMM 输出，常规 GEMM TLX 模板用 opt-in 的 epilogue 钩子同时写 GEMM 输出与每行 FP32 部分统计，同一机制后来扩展到 MI300X 的 SwishWithNorm。</li>
+<li>融合感知选型：MI300X 上 allow 模式启用，不用 max_autotune，对比融合执行与不融合的替代方案；DCN 负载上 K=256 的情形从 1.00 倍提到 1.33 倍，靠的是选融合 TLX 核而不是不融合的 hipBLASLt。</li>
+<li>warm-cache 守门：未融合 GEMM 在 warm-cache 条件下把领先的 TLX 核与厂商库 GEMM 重测一遍，只有至少快 3% 才选 TLX；这道检查只针对未融合 GEMM，全局加边距会把 K=512 的融合收益从 1.47 倍压到 1.05 倍。</li>
+<li>生命周期检查：Blackwell 与 Hopper 上，当 warp 专用 GEMM 的异步存储路径会让一个中间张量在融合组外仍存活、却未物化时，TorchTLX 拒绝融合进这类 GEMM。</li>
+<li>融合实测：B200 epilogue 融合（GEMM 加偏置加 ReLU）1.05 倍、MI350 schedule-aware 融合（addmm 加 pre-drain 预取）1.30 倍、H100 片上保留（双 LayerNorm）1.33 倍、MI350 约简感知 epilogue（GEMM 加 RMSNorm）1.13 倍、MI300 融合感知选型（DCN addmm 加 mul 加 add）1.47 倍。</li>
+<li>专用化边界：图捕获、大部分优化、大部分调度留在 PT2、Inductor；性能关键的核、模板钩子、选定的融合与调度决策可以按 Hopper、Blackwell、MI300X、MI350X 与未来架构专用化；TLX 给核作者一条直接用新硬件能力的快速通道，TorchTLX 把同样的思路带进 PT2。</li>
+<li>上手：TorchTLX 住在 fbtriton 里，走已有的 torch.compile 调用，模型代码不用改；TORCHINDUCTOR_TLX_MODE=allow 或 force；试用时把 PyTorch 的 Triton 换成 fbtriton，或保留原生 Triton、装 triton-utlx 插件；L1 测试 <code>test_torchtlx_*.py</code> 查正确性，L2 模板基准 <code>bench_torchtlx_*.py</code> 与融合基准 run_torchtlx_fusions.py 测性能。</li>
+</ul>
+<h2>分节</h2>
+<p>为什么需要 TorchTLX / TorchTLX 放在哪里：硬件专用与硬件无关的边界、TorchTLX 与 Triton 编译器、智能体核优化与 ML 编译器优化 / 上手 / 与 Inductor 的集成 / TorchTLX 模板 / TorchTLX 融合：带架构专用存储的 Epilogue 融合、Schedule-aware 融合、跨阶段片上保留、从模式专用原型到通用约简、融合感知选型与安全回退。</p>
+<h2>局限</h2>
+<ul>
+<li>正文引用的 fbtriton PR 编号已按规则删去，追踪具体实现需回原文链接查阅。</li>
+<li>性能数据来自开发阶段、开发版 PyTorch 与 Triton、TLX 的多次采集，附录的硬件与软件配置是 2026 年 11 月 30 日的代表性设置，不是每次基准的历史环境；聚合加速比是每形状加速比的几何平均，“最高”是单形状最大值。</li>
+<li>模板加速比多在 1.04–1.24 倍之间，单看模板收益有限，1.5 倍一级的收益来自模板周围的融合，不是模板本身。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>专用化收进窄边界：图捕获、优化、调度留在通用编译器里，只有性能关键的核、模板钩子与选定的融合、调度决策按架构专用化。</li>
+<li>融合计算与执行管线分开归属：Inductor 生成融合计算，模板保留 SMEM 暂存、同步与异步存储的控制，两边各管各的，融合才做得深。</li>
+<li>融合可以塑造核内调度：pre-drain 预取把加载提前到 drain 里，编译器可见的融合不只追加计算，还能改内核内部的时间线。</li>
+<li>数据生命周期是融合的第四个维度：跨约简阶段把中间值留在片上，比延长附在输出上的计算走得更远。</li>
+<li>模式专用原型是通用机制的探路器：先用语义自定义算子量机会，再从 Loop IR 识别模式、收成通用钩子。</li>
+<li>选型三道关：融合感知选型、warm-cache 重测、生命周期检查；全局边距会误伤融合收益，检查要分融合与未融合两条线。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
