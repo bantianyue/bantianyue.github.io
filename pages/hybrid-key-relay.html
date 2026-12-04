@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Qwen3.5混合模型循环层与注意力层分工：近到远Key中继 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Qwen3.5混合模型循环层与注意力层分工：近到远Key中继</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://arxiv.org/abs/2612.01267">https://arxiv.org/abs/2612.01267</a></div>
+<h1>Qwen3.5 混合模型循环层与注意力层分工：近到远 Key 中继（4⭐，No.175）</h1>
+<p>原文：How Do Recurrent and Attention Layers Divide Labor in Hybrid Language Models?（arXiv 2612.01267，腾讯 AMS，v2 2026-12-02）</p>
+<h2>一句话要点</h2>
+<p>混合模型里上游循环层负责把上下文拼进目标 Key，下游注意力层只做匹配与复制；双边 Ruiz 缩放把 48.0 MiB 循环状态压到 12.4 MiB，4B/9B 上与未压缩模型下一 token 一致率 98.78%/98.80%。</p>
+<h2>为什么值得读</h2>
+<p>这是第一篇用因果干预（反事实恢复探针）而不是层比例搜索，讲清混合模型内部分工的工作：Carry 在上游 GDN 层、Match 在下游全局注意力，目标 Key 是两者之间的主要接口；训练早期状态直接读会抢走跨层回路的梯度，给出可验证的阈值条件；压缩方案直接由状态解剖导出（满秩必须保留、行列尺度必须先拉平），不是拼凑已有方法。</p>
+<h2>核心结论</h2>
+<ol>
+<li><strong>直接读答案会串扰，两步诱导头绕开它</strong>：从循环状态直接读是把多个配对叠加进 <code>Sₜ</code>，高斯近似下选中目标的概率随配对数 <code>M</code> 与 Key 维 <code>dₖ</code> 变化；两步诱导头先把前词移进目标 Key（Carry），再由注意力匹配并复制 Value（Match、Copy）。</li>
+<li><strong>近处靠移位接力，远处靠状态搬运</strong>：近处短语靠 lag-1 移位跨层串联（lag-2 = lag-1∘lag-1），切断第二层 <code>w₁</code> 抽头救援即丢失；远处章节线索靠 lag-0 状态搬运，无状态滑窗超过感受野 <code>L(W−1)</code> 即跌到 50% 随机水平，<code>αₜ</code> 置零也回到随机水平。</li>
+<li><strong>ShortConv-2 + Q-Split 是训练与推理的共同最优</strong>：尾部抽头 <code>{lag-2, lag-3}</code> 在 Qwen3.5-4B 全部 24 个 GDN 层衰减到接近零；零样本剪枝到 ShortConv-2 保持困惑度，去掉 lag-1 则崩溃；五种子 Web+Python 预训练里总困惑度 82.0、歧义重复 15.3、远距代码 439.8，全部最低且不增加门参数（KDA 门参数是 GDN 的 64.5 倍、GDN-2 是 192 倍，远距代码困惑度反而更高）。</li>
+<li><strong>残差均值 μₕ 是共享污染源</strong>：RMSNorm 只缩放不减均值，非对称 SiLU/SwiGLU 更新给残差流带来共享 token 均值；减掉 <code>μₕ</code> 同时降低分块稀疏注意力路由 Key 偏置与循环状态偏移。</li>
+<li><strong>压缩必须先拉平尺度再量化</strong>：状态里主导模态占大部分 Frobenius 能量，截低能量模态损害多跳检索；一阶矩 <code>(k̄, v̄)</code> 十字与二阶矩 <code>(σₖ, σᵥ)</code> 方差十字会拉大量化步长、抹掉弱实体。双边 Ruiz 缩放（四次交替行列 ℓ∞ 更新 + 最终列归一化）后 INT8 量化，状态 48.0 → 12.4 MiB，KL 漂移低于 6×10⁻³ nats，耗时 171/261 秒，比在线 SVD 编解码器快 3.5–4.6 倍。</li>
+<li><strong>同一缩放统一状态与 KV</strong>：因果滑动均值相减 + 三步双边 ℓ∞ Ruiz 缩放用于注意力 Key 与 Value 后，每 2K token 的状态加 KV 总量从 112.0 MiB 压到 30.6 MiB（4 位，一致率 97.89%/98.13%）或 22.6 MiB（2 位，一致率 92.48%/93.27%）；对称逐 token 2 位 KV 量化一致率只有 1.47%/1.67%。</li>
+</ol>
+<h2>分节精读</h2>
+<h3>§1 引言：联想回忆是关键考验</h3>
+<p>语法流畅度与静态知识可以存在权重里，长上下文记忆的关键考验是上下文联想回忆：找回几百个 token 之前引入的任意变量或配对。3:1 混合模型在 KV 大小相同的前提下只用全注意力模型四分之一的全局 KV 内存。研究不搜索层比例，而是通过联想回忆追问分工。</p>
+<h3>§2 分工：近到远 Key 中继</h3>
+<ul>
+<li><strong>§2.1 混合结构与因果定位</strong>：Qwen3.5-4B/9B 按三个连续 GDN 模块加一个全局注意力模块重复堆叠；GDN 门控 delta 规则为 <code>Sₜ = αₜ(I − βₜk̂ₜk̂ₜᵀ)Sₜ₋₁ + βₜk̂ₜvₜᵀ</code>，<code>oₜ = gₜ⊙(Sₜᵀq̂ₜ)</code>。反事实恢复探针：上游损坏后恢复目标 Key <code>K_B₁</code> 几乎恢复全部干净 logit 差，恢复 <code>V_B₁</code> 或 <code>Q_q</code> 几乎无效。</li>
+<li><strong>§2.2 近到远消歧中继</strong>：<code>user.score = 95</code> 对 <code>team.score = 80</code> 靠跨层 lag-1 接力；<code>revenue reached 90B</code> 在 <code>[Report: Apple]</code> 与 <code>[Report: Tesla]</code> 下的孪生提示靠 lag-0 状态搬运。命题 1：<code>L</code> 层窗口 <code>W</code> 的无状态因果层构建的 Key 对 <code>B₁</code> 之前超过 <code>L(W−1)</code> 步的 token 不变，孪生消歧准确率至多 50%。</li>
+<li><strong>§2.3 下游接收与共享均值汇</strong>：分块稀疏注意力摘要 Key 有边界盲点（线索在块 <code>b</code> 末尾、目标在块 <code>b+1</code> 开头）；上游移位与减 <code>μₕ</code> 的中心化路由改善边界回忆。</li>
+</ul>
+<h3>§3 训练和谐：防止走捷径</h3>
+<ul>
+<li><strong>§3.1 推理分工与早期竞争</strong>：跨层回路是三个参数阶段相乘，随机初始化附近梯度很小；层内 lag-0 直接读是线性路径，早期降损快。简化目标 <code>J(u, θ) = ½(y − u − θ₁θ₂θ₃)² + (μ/2)u² + (λ/2)Σθᵢ²</code> 在 <code>θ=0</code> 处有严格局部极小值；固定 <code>θ₁ = Θ₁</code> 后负曲率条件为 <code>|Θ₁| &gt; λ(1+μ)/(μy)</code>，阈值在 <code>μ↓0</code> 时发散。移位与状态写入共享参数时方向相反的梯度会削弱 Carry 损失改进。</li>
+<li><strong>§3.2 通道门与解耦标量移位</strong>：KDA 平均总困惑度 87.4 略低于 GDN 的 87.9，但远距代码困惑度 472.6 高于 GDN 的 467.7；GDN-2 为 475.1。ShortConv-2 + Q-Split 只在半数查询头上隔离两抽头移位，Key 与 Value 保持 lag-0，五种子全部最低。</li>
+</ul>
+<h3>§4 状态解剖：直流汇与实体尾部</h3>
+<ul>
+<li><strong>§4.1 主导背景模态与弱实体尾部</strong>：主导奇异模态（<code>r≤16</code>）在医疗、Python、历史文档间高度对齐，是共享静态分量；截低能量模态损害多跳桥接（如 Frederik → Rio Linda → Sacramento）；双边均衡保持满秩，弱通道重建误差更低。</li>
+<li><strong>§4.2 直接量化为何失败</strong>：两个十字偏置拉大量化步长——一阶矩 <code>(k̄, v̄)</code> 十字的水平臂 <code>k̄δvᵀ</code> 在只减 <code>v̄</code> 的做法下仍存活；异质通道方差在减掉两个均值后仍留方差十字。双边 Ruiz 缩放 <code>Dᵣ⁻¹S_TD꜀⁻¹</code> 在整数化前平衡行列最大值。</li>
+</ul>
+<h3>§5 HybridGDN-FLA：循环状态压缩</h3>
+<ul>
+<li><strong>§5.1 编解码与单遍核</strong>：每 <code>W</code> token 边界提头峰值 <code>s_max</code>，四次交替行列 ℓ∞ Ruiz 更新 + 最终列归一化，存预缩放 FP16 因子 <code>Dᵣ</code>、<code>D꜀</code>，对称 INT8 网格量化；只用 amax、sqrt、除法。单遍核把因果抽头放片上寄存器，一次堆叠读取 <code>[q̂ₜ, βₜk̂ₜ]ᵀ(αₜSₜ₋₁)</code> 加秩一修正，相对两遍更新状态只读一次。</li>
+<li><strong>§5.2 误差界</strong>：定理 1（归一化舍入界）：<code>|S̃_{ij} − S_{ij}| ≤ D_{r,i}D_{c,j}/(2Qₘₐₓ)</code>；定理 2（闭环界）：<code>‖E_T‖₂ ≤ max‖Ξ_{mW}‖₂/(1−(1−δ)^W)</code>，<code>T&lt;W</code> 时误差为零。8 位时归一化绝对误差界为 1/254。</li>
+<li><strong>§5.3 五域在线评估</strong>：MATH-500、HumanEval、LongBench-v2、HotpotQA、MuSiQue，<code>W=64</code> 在线量化重建全部 24 个 GDN 状态；HybridGDN-FLA 宏观一致率 98.78%/98.80%，KL 漂移低于 6×10⁻³ nats。</li>
+<li><strong>§5.4 统一 Ruiz 状态–KV 压缩</strong>：2 位 PerTok KV 量化一致率崩到 1.47%/1.67%，KIVI 2 位为 90.55%/92.05%；本方法 2 位 92.48%/93.27%，4 位 97.89%/98.13%，两个位宽、两个规模下都高于 KIVI。</li>
+</ul>
+<h3>§6 讨论与结论</h3>
+<p>把两抽头查询移位与标量状态门分开改善 Web+Python 目标；连续上游状态搬运帮助稀疏分块路由，也支持源 Key 构建完成后共享 KV 缓存；量化前先把两个轴都缩放，提升文档输入保真度。联合编解码器在评估配置下把每 2K token 存储总量压 3.7 至 5.0 倍。</p>
+<h2>局限与注意事项</h2>
+<ul>
+<li>附录 A–E（模型配置、完整证明、扩展消融、实现细节、金字塔初步实验）按公众号规则未进正文；命题 1、命题 2、定理 1、定理 2 的完整证明在附录 B。</li>
+<li>表 2 的 110,592 个 token 位置与表 3 的五域拆分（附录表 9）基于固定输入与原始采样清单，代码仓库公开的是归档指标与评估驱动，精确复现需要原始清单。</li>
+<li>压缩评估是固定输入的下一 token 一致率与 KL 漂移，不是端到端生成指标；小样本贪心生成结果在附录 D.3。</li>
+<li>24 层 GDN 状态 48.0 MiB 的计算基于 <code>24×32×128×128×4 B</code>，4B 与 9B 几何相同。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>诊断混合模型分工的方法</strong>：反事实恢复探针（在 Carry/Match 位置替换 RMS 匹配的残差更新，再单张量恢复 Key/Value/Query）可以直接定位跨模块接口，比只看注意力权重可信。</li>
+<li><strong>门设计原则</strong>：移位与门解耦——标量衰减 + 半数查询头两抽头移位（ShortConv-2 + Q-Split），不增加门参数，五个种子全部最优；通道门参数暴涨（64–192 倍）且远距代码更差。</li>
+<li><strong>状态压缩配方</strong>：满秩保留 + 双边 Ruiz 行列均衡 + INT8，比低秩 SVD 更快（3.5–4.6 倍）且更准；同一缩放可直接推广到注意力 KV，2 位仍可用。</li>
+<li><strong>残差均值检查项</strong>：RMSNorm 模型里 <code>μₕ</code> 会同时污染稀疏路由与循环状态，减均值是低成本干预。</li>
+</ul>
+<p>原文链接：https://arxiv.org/abs/2612.01267</p>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
