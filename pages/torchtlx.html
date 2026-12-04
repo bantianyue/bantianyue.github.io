@@ -37,8 +37,8 @@
 <li>原文链接：https://pytorch.org/blog/torchtlx/</li>
 <li>收藏日期：2026-12-04</li>
 <li>星级：4⭐</li>
-<li>主题：训练框架</li>
-<li>标签：训练框架、TorchInductor、TLX、Triton、GEMM、FlexAttention、融合</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、TorchInductor、TLX、Triton、GEMM、FlexAttention、融合</li>
 </ul>
 <h2>一句话要点</h2>
 <p>TorchTLX 把架构专用的 TLX 核与更丰富的融合能力带进 TorchInductor，覆盖 NVIDIA Hopper、Blackwell 与 AMD Instinct MI300X、MI350X、MI450X。架构专用 TLX 核以 Jinja 模板接进 Inductor，allow 模式下与 ATen、原生 Triton 竞争，模板带来最高 1.2 倍加速；再把模板周围的融合向架构感知存储、调度感知、跨阶段片上保留、约简感知四个方向扩展，融合带来最高 1.5 倍加速。模型代码不用改，TORCHINDUCTOR_TLX_MODE=allow 或 force 即启用。</p>
