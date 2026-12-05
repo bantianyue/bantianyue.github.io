@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nebius MoNE：25% 专家换成常向量，KV 缓存扩到 136 万 token · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Nebius MoNE：25% 专家换成常向量，KV 缓存扩到 136 万 token</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://nebius.com/blog/posts/mone-expert-pruning-vllm">https://nebius.com/blog/posts/mone-expert-pruning-vllm</a></div>
+<h1>Nebius MoNE：25% 专家换成常向量，KV 缓存扩到 136 万 token（4⭐，No.179）</h1>
+<ul>
+<li>原文：MoNE expert pruning in vLLM: more memory for KV cache，Nebius 技术博客</li>
+<li>原文链接：https://nebius.com/blog/posts/mone-expert-pruning-vllm</li>
+<li>收藏日期：2026-12-05</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：MoE、MoNE、vLLM、KV 缓存、显存优化、GLM-5.2、NVFP4、B300</li>
+</ul>
+<h2>一句话要点</h2>
+<p>MoNE 把 MoE 层里 25% 的专家 MLP 换成校准数据上的平均输出常向量，路由器对全部 256 个逻辑专家的选择原样保留；GLM-5.2-NVFP4 在 4 张 B300 上，DP2×TP2 部署里每副本 KV 容量从 30.9 万 token 涨到约 136 万 token，AgentX 智能体负载上每卡服务器输出吞吐提升 24.3%，BFCL v4 只低 0.61 至 1.29 个百分点。vLLM 上游已合入通用接入路径。</p>
+<h2>为什么值得读</h2>
+<p>长上下文服务先缺显存、不是先缺算力，而 MoE 的显存账算得很清楚：每个 token 只用几个专家，服务器却得把全部专家权重常驻显存。这篇把“换掉专家、不换路由”的完整链条一次讲透：常向量怎么从校准数据里来、为什么它不同于直接删专家的剪枝、vLLM 里两条路径怎么分流与合并、省下的显存到底换来多少 KV 容量与吞吐、精度代价又由什么决定。每个环节都有实测数字锚定（432.9 GiB 到 338.0 GiB、30.9 万到 136 万 token、24.3% 吞吐、0.61 个百分点精度差），不是只给一个思路。做 MoE 推理服务、KV 缓存容量规划的人，可以直接按这篇的账算自己的部署。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>每个 token 只用约 3% 的专家，权重却全得留着。</strong> GLM-5.2 每层从 256 个路由专家里选 8 个；下一个 token 可能选中任何一个专家，服务部署必须把全部专家权重常驻显存。权重与 KV 缓存抢同一块显存：请求上下文越长，需要的缓存越大，能同时跑的长请求越少，缓存命中率也越低。</li>
+<li><strong>MoNE 换专家、不换路由。</strong> 校准数据按访问频率与输出方差挑出冗余专家，换成该专家在校准数据上的平均输出向量；路由器仍给全部 256 个逻辑专家打分，被选中的常向量按原来的路由权重加进层输出。25% 替换时每层剩 192 个专家 MLP 加 64 个常向量。这与直接删专家、删路由选项的剪枝做法不同：MoNE 保留全部路由选项，只近似被替换专家的贡献。</li>
+<li><strong>常向量是近似，不是精确等价。</strong> 它不等于该专家对每个输入的精确输出，替换后的模型仍需按任务实测评估；校准数据的覆盖面直接决定精度表现。</li>
+<li><strong>vLLM 接入路径已合入上游。</strong> 2026 年 10 月 12 日合入，面向兼容的未量化 MoE 层。检查点两种表示二选一：config.json 里按层列出被替换专家，或在 compression_config.transform_config.expert_substitution 下写显式常向量格式；被替换专家存一个向量（如 model.layers.N.mlp.experts.E.approx_value）代替 MLP 权重。</li>
+<li><strong>路由后分两组执行。</strong> 保留专家走现有 MoE 核，被替换路由以零权重占位、保持核期望的输入形状；常向量乘上原来的路由权重、加进层输出。零权重路由仍会调度少量不必要的核工作；张量并行下常向量贡献只在一个 rank 上加一次。支持 FusedMoEFactory 构建、默认 RoutedExperts 加载路径、未量化专家、张量并行与流水线并行、分解式 MoE 后端。</li>
+<li><strong>磁盘与显存双降。</strong> 原始检查点占磁盘 432.9 GiB，替换 25% 专家后降到 338.0 GiB，少约 22%。每卡模型显存 TP4 下从 111.2 GiB 降到 87.6 GiB，DP2×TP2 下从 218.7 GiB 降到 171.3 GiB。</li>
+<li><strong>KV 容量涨幅最大在 DP2×TP2。</strong> TP4 每副本约从 125 万 token 涨到 152 万 token；DP2×TP2 每副本从 30.9 万 token 涨到约 136 万 token，约 4.4 倍。DP2×TP2 下 KV 显存每卡从约 14 GiB 涨到约 61 GiB。</li>
+<li><strong>AgentX 智能体负载：吞吐 +24.3%，首 token 延迟 -9.7%。</strong> SemiAnalysis AgentX 负载，32 个并发智能体通道，4 张 B300、TP4、相同服务配置，前缀缓存与 MTP 全开，预热后测 15 分钟：服务器输出 43.54 → 54.11 token/秒/GPU（+24.3%），完成输出 41.48 → 48.90（+17.9%），中位交互速度 45.86 → 51.76 token/秒/用户（+12.9%），中位首 token 延迟 757.7 → 684.4 毫秒（-9.7%）。</li>
+<li><strong>精度代价：BFCL v4 三项低 0.61、0.63、1.29 个百分点。</strong> 校准混合数据覆盖编码、数学、推理、工具调用与通用对话；评测为 3641 个单轮用例、800 段多轮对话、465 道记忆题：单轮 82.26% → 81.65%，多轮 70.38% → 69.75%，记忆 71.18% → 69.89%。</li>
+<li><strong>适用条件。</strong> 专家权重已经卡住 KV 缓存预算、负载能接受实测出的近似误差时最值得试；先定要改变的服务约束，再在同一个标定检查点上把显存、精度、延迟一起评了。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>一、显存的账：token 只用几个专家，权重却全得留着</h3>
+<p>Transformer 里注意力负责混合 token 间的信息，MLP 负责逐 token 计算。MoE 层把一个 MLP 换成一组专家 MLP 加一个路由器：路由器给专家打分、挑出一个子集，再按路由权重合并输出。GLM-5.2 每层从 256 个路由专家里选 8 个，每个 token 只跑该层约 3% 的专家。只跑几个专家省的是计算、不是显存：下一个 token 可能选中任何一个专家，服务部署必须把全部专家权重常驻显存。权重与 KV 缓存抢同一块显存，请求上下文越长，需要的缓存越大，能同时跑的长请求就越少，缓存命中率也越低。MoNE 的切入点就在这里：把一部分专家权重换掉，腾出的显存直接扩 KV 缓存，不用加卡。</p>
+<h3>二、把专家换成常向量，路由选择不动</h3>
+<p>MoNE 用校准数据找冗余专家：看访问频率与输出方差。被选中的专家不再保留完整 MLP，换成一个常向量，也就是该专家在校准数据上的平均输出。路由器照常给全部逻辑专家打分，被选中的常向量按原来的路由权重乘进层输出，其余被选中的专家正常跑 MLP。25% 替换比例下，GLM-5.2 的一个 MoE 层里是 192 个专家 MLP 加 64 个常向量，而不是 256 个 MLP；路由器仍给 256 个逻辑专家打分。常向量只是近似：它不等于该专家对每个输入的精确输出，替换后的模型仍需按任务实测评估。这与直接删专家、删路由选项的专家剪枝做法不同，MoNE 保留全部路由选项，只近似被替换专家的贡献。</p>
+<h3>三、vLLM 怎么接住 MoNE</h3>
+<p>服务 MoNE 检查点，引擎要做到三件事：只加载保留下来的专家权重、保留路由语义、把常向量贡献正确加进层输出。2026 年 10 月 12 日合入 vLLM 上游的贡献提供了这条通用路径，面向兼容的未量化 MoE 层。一种受支持的检查点表示在 config.json 里按层列出被替换的专家（approximate_experts，如第 1 层 [1, 6, 8, 12]、第 2 层 [0, 3, 17, 40]）；每个被替换的专家存一个向量代替原来的 MLP 权重。另一种表示是在 compression_config.transform_config.expert_substitution 下写显式的常向量格式，两种表示是二选一的字段，不是叠加使用。路由之后，vLLM 把被选中的路径分成两组：保留专家走现有 MoE 核，被替换路由以零权重占位；常向量把存下来的向量乘上原来的路由权重，加进层输出。零权重路由仍会调度少量不必要的核工作，尽管被删 MLP 的权重已经不再占显存。张量并行下，常向量贡献只在一个 rank 上加一次，合并部分输出时只计一次。这条路径支持用 FusedMoEFactory 构建、走默认 RoutedExperts 加载路径的兼容层，支持未量化专家、张量并行与流水线并行，以及分解式 MoE 后端。</p>
+<h3>四、省下的显存换来什么</h3>
+<p>实测用 GLM-5.2-NVFP4，跑在 4 张 NVIDIA HGX B300 上，内部运行时开 MTP。MoNE 检查点按 25% 替换比例建：每层 192 个专家加 64 个常向量。原始检查点占磁盘 432.9 GiB，替换 25% 专家后降到 338.0 GiB，少约 22%。每卡模型显存 TP4 下从 111.2 GiB 降到 87.6 GiB，DP2×TP2 下从 218.7 GiB 降到 171.3 GiB。KV 缓存随之变大：TP4 每副本约从 125 万 token 涨到 152 万 token，DP2×TP2 每副本从 30.9 万 token 涨到约 136 万 token。TP4 下 KV 显存每卡从 109.2 GiB 涨到 132.8 GiB，DP2×TP2 下从约 14 GiB 涨到约 61 GiB。</p>
+<h3>五、AgentX 实测：吞吐提升 24.3%</h3>
+<p>吞吐对比用 SemiAnalysis 的 AgentX 智能体负载，32 个并发智能体通道（C32），4 张 B300、TP4、相同服务配置，前缀缓存与 MTP 全开。预热后测 15 分钟，报每卡吞吐、中位首 token 延迟与中位交互速度。服务器输出 43.54 → 54.11 token/秒/GPU（+24.3%），完成输出 41.48 → 48.90（+17.9%），中位交互速度 45.86 → 51.76 token/秒/用户（+12.9%），中位首 token 延迟 757.7 → 684.4 毫秒（-9.7%）。同一块 GPU 预算下，MoNE25 的服务器输出与完成输出都更高，典型用户响应也更快。专家剪枝省下的计算与多出来的 KV 缓存 headroom，确实能在智能体负载上变成实际收益；进一步的核与服务优化还能把收益再放大。</p>
+<h3>六、校准决定精度代价</h3>
+<p>常向量是近似，建它用的数据直接决定精度。用覆盖编码、数学、推理、工具调用与通用对话的校准混合数据标定后，MoNE25 在 BFCL v4 上评测：3641 个单轮用例、800 段多轮对话、465 道记忆题。单轮 82.26% → 81.65%，多轮 70.38% → 69.75%，记忆 71.18% → 69.89%，三项分别低 0.61、0.63、1.29 个百分点。校准数据混合越有代表性，模型能力保留得越好；这块仍在持续研究。</p>
+<h3>七、什么时候值得试</h3>
+<p>MoNE 最值得试的情形：专家权重已经卡住 KV 缓存预算，而负载能接受实测出的近似误差。先定要改变的服务约束，再在同一个标定检查点上把显存、精度、延迟一起评了。还没定论的问题也很实际：替换比例能推多高、更丰富的常向量表示能不能改善 trade-off、用有代表性的智能体轨迹做校准数据会不会改善 held-out 任务。针对具体延迟目标的端到端测试，仍是确认收益的必要一步。</p>
+<h2>局限</h2>
+<ul>
+<li>实测在 Nebius 内部运行时上跑，不是开源 vLLM 的默认配置；MTP、前缀缓存全开，数字不能直接搬到别的运行时。</li>
+<li>精度只在 BFCL v4 一个基准上评测（单轮、多轮、记忆三项），没有覆盖编码、数学等其他任务的逐项分数。</li>
+<li>25% 是唯一实测的替换比例，更高比例的 trade-off 未给出数据；零权重路由仍调度少量不必要的核工作，省下的计算没有全部变现。</li>
+<li>校准数据的具体混合配比未公开，复现同样的精度保留需要自己调校准集。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>换专家、不换路由：保留全部路由选项、只近似被替换专家的贡献，比直接删专家、删路由选项的剪枝更温和，精度代价更容易控制。</li>
+<li>显存账要按部署拓扑算：DP2×TP2 下 KV 容量涨约 4.4 倍，TP4 下只涨约 22%，同一方法在不同并行切分下的收益差一个量级。</li>
+<li>两组分流是通用模式：保留路径走原有核、替换路径以零权重占位再单独合并，常向量贡献在张量并行下只加一次，避免重复计数。</li>
+<li>评测三件套要一起看：显存、精度、延迟在同一个标定检查点上评，单看吞吐会漏掉近似误差，单看精度会漏掉容量收益。</li>
+<li>校准数据是精度保留的第一杠杆：覆盖编码、数学、推理、工具调用与通用对话的混合数据，比单一领域数据更能兜住能力。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
