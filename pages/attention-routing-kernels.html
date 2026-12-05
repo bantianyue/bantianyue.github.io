@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NVIDIA Ark：逐 token 路由选核，KV 缓存只留 10%，64K 解码快 3.8 倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>NVIDIA Ark：逐 token 路由选核，KV 缓存只留 10%，64K 解码快 3.8 倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://arxiv.org/abs/2612.06276">https://arxiv.org/abs/2612.06276</a></div>
+<h1>NVIDIA Ark：逐 token 路由选核，KV 缓存只留 10%，64K 解码快 3.8 倍（4⭐，No.181）</h1>
+<ul>
+<li>原文：Not Every Token Deserves Softmax，arXiv 2612.06276，Aviv Bick、Mostofa Patwary、Mohammad Shoeybi、Bryan Catanzaro、Albert Gu 等（NVIDIA 背景）</li>
+<li>原文链接：https://arxiv.org/abs/2612.06276</li>
+<li>收藏日期：2026-12-05</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：Ark、NVIDIA、注意力路由、线性注意力、KV 缓存、指数核、循环状态、GDN、GLA、逐 token 路由、解码吞吐</li>
+</ul>
+<h2>一句话要点</h2>
+<p>NVIDIA 的 Ark 不再让所有 token 走同一种注意力：每个 token、每一层、每个 KV 组都由路由器在指数核（softmax，带 KV 缓存）与线性核（固定尺寸循环状态）之间二选一，查询同时读两种记忆；400M 到 2B 规模上质量与 Transformer 和混合架构相当，存的元素比 softmax 少约 90%、比混合架构少 25% 至 53%，2B 模型 64K 解码比 FlashAttention-4 快 3.8 倍、比 GLA 混合快 1.8 倍。</p>
+<h2>为什么值得读</h2>
+<p>线性注意力省显存但检索弱，softmax 检索强但显存随上下文线性涨，混合架构用固定比例折中，两边都不极致。Ark 把“哪个 token 值得进 KV”变成一个可学习的问题：路由器按内容决定，约 10% 的 token 走指数核、其余折进循环状态；消融证明这个选择不是随机的——学习路由在约 10% 预算下比随机与周期路由的抽取准确率高 1.8 至 4.7 倍，UUID 针任务上 70% 至 75% 对低于 7%。更关键的是第 7 节的机制验证：检索要指数核，答案 token 必须留在 KV 缓存里，移走后平均召回准确率从 52.1% 掉到 8.4%。做推理系统、KV 缓存、线性注意力的人，能直接按这篇的清单对照自己的注意力设计。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>逐 token 路由：两种记忆，一次查询。</strong> 每个 token、每一层、每个 KV 组独立决定：需精确召回的进指数核并保留 KV，其余折入固定尺寸循环状态；每个查询同时读两种记忆再合并输出。默认目标保留率约 10%，路由器用 10 个采样查询学这个分配。</li>
+<li><strong>质量与 Transformer 和混合架构相当，显存少得多。</strong> 400M（24 层、15B token）、800M（24 层、32B token）、2B（28 层、200B token）从头训练，SlimPajama；与 1:6 混合架构在召回上相当、少存 25% 至 42% 的元素，开放问答平均 39.5 分、只比最佳 GDN 1:6 低 1.4 分，零样本语言建模每规模都在最佳 1 分以内，2B 超过 RoPE Transformer、超过两个 GLA 混合、距 GDN 1:4 在 1 分以内且少存 45% 的元素。</li>
+<li><strong>同等内存下，学习路由打赢一切免训练 KV 驱逐策略。</strong> 几乎每项任务都超过逐任务最佳驱逐策略，800M 上 FDA 81.3 对 41.9，近翻倍。</li>
+<li><strong>64K 解码：2B 模型比全注意力快 3.8 倍、比 GLA 混合快 1.8 倍。</strong> 单张 H100、batch 8、256 生成 token、BF16；预填充从 8K 起超过全注意力，64K 达 1.98 倍，超过 GLA 混合每个测点、64K 达 1.20 倍。</li>
+<li><strong>路由器坍缩靠一个采样查询就防住。</strong> 采样查询数为 0 时路由器坍缩到几乎压缩全部条目（实际压缩率 99.76%），1 个采样查询即防止坍缩，更大样本仅轻微增益，用 10 个。</li>
+<li><strong>NoPE 每 6 层损失最低，但检索崩了。</strong> 损失 2.518 最低、SQuAD 从 30.5 升到 36.1，但 4K NIAH-2 从 89.9 掉到 33.0，所以全层保留衰减。</li>
+<li><strong>两种记忆分工明确，不可互换。</strong> 全循环路由在常识任务上保留学习路由 94% 至 101% 的准确率，但检索几乎归零（FDA 0%）；全 KV 路由约把 FDA 与 SWDE 准确率减半；答案 token 移到循环状态后平均召回准确率从 52.1% 降到 8.4%，约 6 倍。</li>
+<li><strong>代码已开源。</strong> https://github.com/goombalab/ark</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>一、问题：两种注意力各有短板</h3>
+<p>Softmax 注意力的指数核擅长精确召回：查询与每个键逐对打分，答案 token 只要在 KV 缓存里就能被精确取出；代价是 KV 缓存随上下文线性增长，64K 上下文下解码的内存与带宽都扛不住。线性注意力的循环核把历史折进固定尺寸状态，解码内存 O(dₖdᵥ + dₖ)，与上下文无关；代价是状态容量有限，精确检索几乎做不了。混合架构按固定比例（如每 6 层 1 层全注意力）折中，但“哪层用哪种”与内容无关，两种记忆的比例是写死的。Ark 的问题是：能不能让模型自己按 token 决定，值得精确召回的才进 KV 缓存？</p>
+<h3>二、Ark：逐 token、逐层、逐 KV 组的路由</h3>
+<p>每个 token 在每一层、每个 KV 组里独立路由：路由器给每个键打分，高分进指数核（保留 KV），低分进线性核（折入循环状态）。查询同时读两种记忆：指数核分支做带掩码的 softmax 读出，线性核分支做递推状态读出，两路输出按路由权重合并。路由粒度细到每个 KV 组，意味着同一层的不同头、同一头在不同位置，可以走不同的记忆组合。解码内存是 O(dₖdᵥ + dₖ + (dₖ+dᵥ)Σrᵢ)，其中 Σrᵢ 是保留进 KV 的 token 数；保留率 ρ = 0.1、dₖ = dᵥ = 128 时，约 136 个 token 之后 Ark 的逻辑访问量就少于全注意力。</p>
+<h3>三、路由器怎么学：拿 softmax 当教师</h3>
+<p>路由器不是手工规则，是学出来的：训练目标是让路由后的注意力近似完整 softmax 教师的输出，同时把 KV 保留率压到目标值附近（默认约 10%）。训练时每步采样 10 个查询来估计路由损失，既够稳定、又不贵。这个目标的好处是路由器学到的是“哪些键对 softmax 输出真正重要”，而不是“哪些键看起来重要”。消融里采样查询数从 0 加到 1，路由器就从坍缩（压缩 99.76% 的条目）恢复到正常工作；从 1 加到 200，验证困惑度与召回分数几乎不再变化，所以默认用 10 个。</p>
+<h3>四、块设计：一个混合器加一个门控 MLP</h3>
+<p>每层由一个 Ark 混合器加一个门控 MLP 组成。混合器先把输入投影成值 v、路由器分数 r̃、衰减门 f 与每分支的查询和键；再按路由结果把条目分到两个记忆；在共享归一化下读出两个记忆；最后对输出做 RMS 归一化、swish 输出门控、投影回模型维度。线性分支用最简单的衰减形式：单标量数据依赖门，没有卷积、没有复杂的状态更新——论文特意保持线性分支简单，让路由本身承担全部的“选择”工作，而不是靠更强的循环核去补。</p>
+<h3>五、高效计算：打包、log 空间分块循环、合并分支</h3>
+<p>三个工程点让路由的理论收益落到实测吞吐上。第一，KV 打包：被路由到指数核的键按组打包成连续块，填充的槽位用掩码跳过，避免稀疏索引的随机访问。第二，log 空间分块循环：线性分支的递推在 log 空间里按块算，数值稳定、又能并行。第三，合并分支：两个分支的读出在一次 kernel 里完成，而不是两次独立的注意力调用再相加。解码时，指数核分支只扫保留的约 10% 的键，线性分支的状态是固定尺寸，64K 上下文下 2B 模型解码比全注意力快 3.8 倍。</p>
+<h3>六、实证：质量与显存</h3>
+<p>三档规模（400M、800M、2B）从头训练，对照组是 RoPE Transformer、GDN 混合（1:4 与 1:6 注意力–循环比）与 GLA 混合。检索任务上，Ark 与 1:6 GDN 相当、少存 25% 至 42% 的元素；主差距在长上下文最难的 needle 任务上，GDN 1:6 领先。开放问答上 Ark 平均 39.5 分、最佳 GDN 1:6 是 40.9 分，差距 1.4 分，但 Ark 的 footprint 最小。零样本语言建模上，Ark 每规模都在最佳 1 分以内，2B 超过 RoPE Transformer、超过两个 GLA 混合，距 GDN 1:4 在 1 分以内且少存 45% 的元素。与免训练 KV 驱逐策略的对比最能说明路由的价值：同等内存预算下，Ark 几乎每项任务都超过逐任务最佳驱逐策略，800M 上 FDA 81.3 对 41.9。</p>
+<h3>七、实证：吞吐</h3>
+<p>单张 H100、2B 模型、batch 8、256 生成 token、BF16。解码：64K 上下文下 Ark 比全注意力快 3.8 倍、比 GLA 混合快 1.8 倍。预填充：8K 起超过全注意力，64K 达 1.98 倍；超过 GLA 混合每个测点，64K 达 1.20 倍。也就是说路由的收益在解码上最大（KV 扫得少），预填充上也有（打包后指数核只做全注意力约 1/10 的成对工作）。</p>
+<h3>八、设计消融：特征图、归一化、NoPE、采样查询数</h3>
+<p>特征图：1+elu 最强，exp 最弱。QK-RMSNorm 提升全部三项召回分数。线性分支的 LoRA（归一化前）在 SWDE 与 FDA 上最佳。NoPE 每 6 层：损失最低（2.518），SQuAD 从 30.5 升到 36.1，但 4K NIAH-2 从 89.9 掉到 33.0，4K NIAH-1 从 100.0 降到 63.2、NIAH-3 从 81.8 降到 39.0，所以全层保留衰减。采样查询数：0 时路由器坍缩（压缩率 99.76%），1 个即防止坍缩，10 个是默认值。学习路由对不看内容的路由：约 10% 预算下抽取准确率高 1.8 至 4.7 倍，UUID 针任务（NIAH-3）达 70% 至 75%、随机与周期路由低于 7%，随机即使多 4.6 倍 KV 条目仍落后。</p>
+<h3>九、两种记忆各管什么：检索要指数核，答案要进 KV</h3>
+<p>强制全部走循环状态：常识任务保留 94% 至 101% 的准确率，检索几乎归零（FDA 0%）。强制全部走 KV：FDA 与 SWDE 准确率约减半。把答案 token 从 KV 移到循环状态：平均召回准确率从 52.1% 降到 8.4%，SWDE 从 53.8 降到 16.2、FDA 从 71.9 降到 4.8、SQuAD 从 30.5 降到 4.2。结论是两条硬规则：精确检索必须走指数核，答案 token 必须留在 KV 缓存里；循环状态适合存“大概意思”，不适合存“精确答案”。</p>
+<h2>局限</h2>
+<ul>
+<li>路由器训练目标近似的是 softmax 教师，教师本身的局限（如注意力汇聚）会原样传给路由器。</li>
+<li>长上下文最难的 needle 任务上，Ark 仍落后于 GDN 1:6 混合架构；约 10% 的保留率在极端检索密度下可能不够。</li>
+<li>实测只做到 2B 规模与 200B token 训练，百 B 参数规模下路由行为是否稳定未验证。</li>
+<li>吞吐数字是单张 H100、batch 8、BF16 的测量，换批量、换硬件、换精度，结果会变。</li>
+<li>线性分支用最简单的单标量数据依赖门；更丰富的衰减形式可能补上与 GDN 的检索差距，但论文未做这组实验。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>路由粒度越细，省得越多：逐 token、逐层、逐 KV 组路由，比固定比例混合更能把 KV 预算花在刀刃上。</li>
+<li>路由器要拿 softmax 当教师学“哪些键真正重要”，而不是用启发式规则猜；一个采样查询就能防止路由器坍缩。</li>
+<li>精确检索与常识推理走不同记忆：检索要指数核加 KV，答案 token 必须进 KV；循环状态只适合存大概意思。</li>
+<li>解码的收益大于预填充：KV 扫得少是解码加速的主因，预填充的收益来自打包后指数核只做约 1/10 的成对工作。</li>
+<li>线性分支保持简单：单标量门、无卷积，把“选择”的工作交给路由器，系统更干净、消融更可信。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
