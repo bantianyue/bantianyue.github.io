@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>推理路由：本地与全局路由、解聚与KV缓存的系统视角 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>推理路由：本地与全局路由、解聚与KV缓存的系统视角</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://ss.ekzhang.com/p/inference-routing">https://ss.ekzhang.com/p/inference-routing</a></div>
+<h1>推理路由：本地与全局路由、解聚与 KV 缓存的系统视角（4⭐，No.189）</h1>
+<ul>
+<li>原文：Inference Routing，Eric Zhang 的 Substack（software notes）</li>
+<li>原文链接：https://ss.ekzhang.com/p/inference-routing</li>
+<li>收藏日期：2026-12-06</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、MoE 架构</li>
+</ul>
+<h2>一句话要点</h2>
+<p>推理路由是把算力池化来服务 LLM 推理：解码弹性、预填充刚性，决定了扩容要按阶段拆开；本地用缓存感知路由把会话粘在同一副本、KV 缓存按 L1 HBM、L2 主机内存、L3 NVMe 分层；全局用处理速率导数做低协调跨池路由；模型路由按难度把活分给便宜或强的模型。</p>
+<h2>为什么值得读</h2>
+<p>这是把 LLM 推理服务当成一个路由问题、从头讲到尾最完整的一篇：从引擎循环（预填充与解码）与性能模型起步，经局域路由、KV 缓存系统、PD 解聚，到全局路由（容量、处理速率导数、跨区域扩容）、模型路由、安全与多模态，每一步都有可算的模型或实测数字锚定（Resin 在 8×B300 上的 DeepSeek V4.1 Flash 基准、Modal 的 Kimi K3 基准、vLLM 的 NVMe 缓存命中率、Google DLB 的 GMSR/DLB 路由规则）。适合当推理服务的系统设计地图：扩容、路由、缓存三件事怎么互相咬合，一篇看完。</p>
+<h2>核心结论</h2>
+<ul>
+<li>性能模型：推理分预填充与解码两阶段。解码是弹性的，流量进来时连续批处理让批量自然落到交互性-吞吐曲线上该吞吐对应的点；预填充是刚性的，token 吞吐很快到顶，突发一来就排队、TTFT 爆炸。首 token 时延看预填充，每输出 token 时间看解码。</li>
+<li>并行度：注意力并行 TP、DPA、{PCP、DCP}，MoE 并行 TP、EP，解聚预填充还可用 PP、DWDP。默认全 TP 最简单，但除低批量外通常不是最优；常见策略是 DPA+EP（简称 DEP，DeepInfer 在用）。宽 EP 主要用于 500B 参数以上的 MoE 模型，给 KV 缓存留显存、给 MoE 内核更友好的形状。</li>
+<li>块缩放量化：fp32（E8M23）用于最后一层 logits 与累加器；bf16（E8M7）是默认未量化精度；mxfp8（UE8M0 + 32xE4M3）8.25 位是权重、KV 缓存与激活的常用格式，Blackwell 有原生 MXFP8 张量核；nvfp4（E4M3 + 16xE2M1）4.5 位，Blackwell 支持，多数模型量化后质量损失极小；mxfp4（UE8M0 + 32xE2M1）4.25 位，随 gpt-oss 流行。</li>
+<li>推测解码：MTP、EAGLE3、DSpark、DFlash，用训练好的草稿模型减少解码步数、增加每步算力；几乎所有解码都是访存受限的，交互性与吞吐通常提升 1.5–4 倍。注意总 token 吞吐图把输入、输出与缓存 token 混在一起算，跨负载不可比。</li>
+<li>本地路由：先不管缓存时，随机、轮询、最小负载各有短板——1000 个请求分到 20 台引擎，随机并发在 37 到 64 之间波动，二选一策略压到 48 到 51；最小负载会有“羊群效应”，冷引擎突然接全部请求。</li>
+<li>缓存感知路由：智能体会话平均 95%–99% 的 token 是已缓存输入，路由要把会话粘在同一副本；策略是“粘住直到饱和”，过载就溢出。可调项：过载阈值、路由树大小、分配策略、worker 加入/离开。</li>
+<li>KV 缓存分层：L1 是 GPU HBM，L2 是主机 DRAM，L3 是 NVMe SSD 或分布式文件系统。DeepInfer 最极端：DeepSeek 生产推理只把 KV 放 3FS，跳过 L1 与 L2，性能可预测、跳过缓存感知路由。vLLM 只用 NVMe KV 缓存，命中率从 93% 提升到 96%，预填充算力需求大约减半；LMCache 用 key = HKDF（主密钥，缓存盐）加密 L3 KV 缓存，但承认不能提供跨租户隔离。</li>
+<li>PD 解聚：DistServe（OSDI ’24）把预填充与解码分开，KV 经高带宽网络传输。时间共享论证：解码引擎不用再与预填充分时，每个请求快 1/d 倍，请求速度提升 1/d 倍、总并发降低 d 倍，处理同样的请求速率。代价是两个阶段用不同负载均衡策略（解码最小负载、预填充缓存感知），还要 Mooncake 这类跨节点 KV 聚合系统；两个副本数都要调，落在不同位置会进入不同运行区间。EPD 解聚还把视觉编码器分出去。</li>
+<li>全局路由容量：服务池 i 分到流量 pᵢ，全部加起来等于 1。容量真正的含义是在 TTFT 与 TPOT 目标下能接多少这样的流量——同样的每秒 100 请求，因提示长度、输出长度与缓存比例不同含义完全不同。缓存命中率从 95% 降到 90%，未缓存输入 token 的数量翻一倍。</li>
+<li>处理速率导数：GMSR（EC ’25）为每个池子以并发 Nᵢ 推导处理速率函数 μᵢ（Nᵢ），按利特尔法则把请求路由到最小化 1/μ′ᵢ（Nᵢ）的地方，达到可证明的全局最优路由。DLB（’26）扩展到 LLM 推理并加网络时延项，代价为 1/μ′ⱼ（Nⱼ）+ 2τᵢⱼ，其中 2τᵢⱼ 是往返网络时延。</li>
+<li>跨区域扩容：OpenRouter 把跨供应商路由当成对抗性黑盒路由问题，用加权“成本”（含错误率）做指数衰减分配，自然达到类似 GMSR 的结果；Dynamo ModelExpress 让权重经 Infiniband 从同池其他副本加载，冷启动更快；R-Fork 是 SGLang 里的同类做法。</li>
+<li>模型路由：RouteLLM 从人类偏好数据学习哪些提示值得上强模型，阈值一调就是成本-质量曲线；OpenRouter Auto 按任务难度、基准、实时价格与缓存状态选模型；Devin Fusion 用前沿模型牵头、便宜助手模型打杂；Plato 的 Key 表明简单旋转加缩放能让一个 LLM 的隐藏状态被另一个 LLM 使用，20 对模型事实回忆测试中位数 41% 的时间给出捐赠模型的答案。</li>
+<li>安全：前缀缓存隔离用 cache_salt 混进第一个块的哈希，后续块经哈希链继承，网关把前缀复用限定到租户或信任组；Anthropic 提示缓存记为 ZDR 合格，KV 张量与哈希只放内存，寿命五分钟或一小时；FlashProve 让供应商承诺模型权重并证明输出 token 与贪心解码一致，Llama 4 Maverick 实验约用普通推理 70–95 倍 GPU 时间。</li>
+<li>多模态：ModServe（SoCC ’25）把图像与文本容量独立扩展，按排队的视觉工作路由图像请求，128 卡 trace 回放中吞吐提升 3.3–5.5 倍；vLLM-Omni 与 SGLang-Omni 把多模态生成表示成一张图，每个阶段独立批处理与分配 GPU。</li>
+</ul>
+<h2>分节</h2>
+<p>推理性能模型：引擎、API、预填充与解码、并行度、块缩放量化、推测解码 / 局域路由与 KV 缓存系统：负载均衡三算法、缓存感知路由、KV 分层、PD 解聚 / 全局路由：池子容量、处理速率导数、跨区域扩容 / 模型路由：按难度选模型 / 安全：前缀缓存隔离与可证明推理 / 多模态推理：按模态扩容与分阶段批处理 / 未来工作。</p>
+<h2>局限</h2>
+<ul>
+<li>综述性质：多数结论来自作者对各家基准与论文的整合，不是作者自己的实测；Resin、Modal 的基准图是厂商与第三方数据，跨负载不可直接对比。</li>
+<li>全局路由部分以 Google DLB 与 OpenAI、OpenRouter 的公开分享为主，缺少第一手生产数据；跨区域扩容作者自承是开放问题。</li>
+<li>文中 5 条脚注（新 API、解码访存受限的简化说明、CUDA 图等、KDA/MLA 并行、fp8 的 E5M2 格式）已按锚点并入正文相应段落，不再单列。</li>
+<li>安全一节列举的 5 个安全事件示例原文未给链接，需回原文查阅。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>解码弹性、预填充刚性：扩容先分清两个阶段的弹性，再决定副本数与路由策略。</li>
+<li>“粘住直到饱和”：缓存感知路由的过载阈值是关键旋钮，粘性与负载均衡的平衡点。</li>
+<li>KV 分层三档：L1 HBM、L2 主机内存、L3 NVMe/分布式存储；只有 L3 的极端做法能换来可预测性能。</li>
+<li>PD 解聚的时间共享论证：1/d 提速、d 倍降并发，是判断解聚是否值得的速算模型。</li>
+<li>处理速率导数路由：不用精确建模每个池子，只需预测 1/μ′，加网络时延项即可做全局路由。</li>
+<li>模型切换的缓存代价：会话中途换模型可能把缓存命中变成全新预填充，切换点选在上下文压缩时最划算。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
