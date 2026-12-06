@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>180B 大模型在 32GB Mac 上跑起来了：Expert Streaming 实测 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>180B 大模型在 32GB Mac 上跑起来了：Expert Streaming 实测</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/i/article/2123914780436250624">https://x.com/i/article/2123914780436250624</a></div>
+<h1>180B 大模型在 32GB Mac 上跑起来了：Expert Streaming 实测——中文精读 No.188</h1>
+<ul>
+<li>原文：<a href="https://x.com/i/article/2123914780436250624">180B の巨大 AI を Mac で動かしてみた：Hugging Face の「Expert Streaming」を実測</a>（X Article，taku41477996，2026-11-20）</li>
+<li>精读页：https://bantianyue.github.io/pages/expert-streaming.html</li>
+<li>星级：★★★★☆（4 星）</li>
+<li>主题：并行策略（推理）</li>
+<li>收藏日期：2026-12-06</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Hugging Face 的 Expert Streaming（Transformers 试作版）让 180B MoE 模型 Qwen3.8-Flash-Next 在 32GB 级别的 Mac 上跑了起来：常驻部分与 Expert 缓存留在内存，其余 Expert 以 3bit 形式放在 SSD 上，用到才读；32GB 相当的设置下短问题回答每秒约 18.5 个 Token。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>这是一篇带复测的深度解读：不只讲了 Hugging Face 官方博客的机制，还在手头 Mac 上把公开代码实际跑了一遍——180B 能不能跑、内存能压到多小、日语提问答得怎么样，都有自己的实测数字对照。</li>
+<li>它把 MoE 推理的内存账算得很清楚：180B 里路由器选用的 Expert 约 1208 亿参数、n-gram 表约 512 亿、常驻部分约 50 亿；每 Token 一定会用到的部分只占总体约 3%，这就是流式加载能成立的根。</li>
+<li>故障排查一节是实测里真踩过的坑（合盖睡眠让速度从每秒 25 个 Token 摆到 5 个、OS 缓存让速度显得更快），对要在本地复现的人直接有用。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>机制</strong>：MoE 每 Token 只用约 2% 的 Expert。Qwen3.8-Flash-Next 每层 512 个 Expert、路由器每次只选 10 个，48 层共 24,576 个。常驻部分（注意力机制、路由器、共享 Expert 等，约 50 亿参数）放内存，Expert 以 3bit 压到约 49GiB（1 个 2.15MB）放 SSD，用到才读，读过留在缓存里（LRU 淘汰）；缓存是「一束槽位」，每层一张「Expert 编号 → 槽位」表，换编号就能直接用 grouped_mm、gather_qmm。</li>
+<li><strong>跑起来了</strong>：32GB 相当的设置（Expert 缓存 12GiB、GPU 内存上限约 32GB、不用 OS 文件缓存）下，短问题回答每秒约 18.5 个 Token（原作者 M5 32GB 是 10.0–13.9），GPU 内存峰值约 24–25GiB（原作者 25.4GiB，几乎相同），加载约 4 秒。日语 3 问每秒约 22 个 Token，命中率 77–88%。</li>
+<li><strong>内存可调</strong>：缓存 2GiB 时仍有每秒约 11.8 个 Token（峰值约 14GiB）；4GiB 13.8、8GiB 15.4、12GiB 18.5、24GiB 20.0、48GiB 21.9；24GiB 以上速度在 20–22 个 Token/秒触顶——命中率超过 9 成后，瓶颈从 SSD 读取移到 GPU 计算与 CPU 往返。原作者分析 32GB MacBook 上约 21 个 Token/秒就是上限。</li>
+<li><strong>小模型先行验证</strong>：OLMoE-1B-7B（64 个 Expert ×16 层，约 12.9GB）上，缓存 1GiB 以下约 10 个 Token/秒，8GiB 约 38 个 Token/秒；全部 Expert 进缓存（12.5GiB）时约 90 个 Token/秒，比常规全内存加载（24）还快——因为试作版在 Expert 齐备时切换到不与 CPU 往返的路径。</li>
+<li><strong>能走多远</strong>：决定因素不是总参数量，而是常驻部分大小与每 Token 读取的 Expert 量。Qwen3-235B 每 Token 读约 6.2GB（Qwen3.8 的约 6 倍），会很慢；DeepSeek-V3.1 光常驻部分就约 19GB，32GB Mac 很局促，64GB 以上才现实；gpt-oss-120b 因 Expert 带偏置项、权重转置，现在的试作版直接报错。</li>
+<li><strong>与传统卸载的区别</strong>：Transformers＋Accelerate 的卸载整层 Expert 一起读（只用 10 个却复制全部 512 个，原作者实测每秒 0.16 个 Token）；llama.cpp 的 CPU 卸载与 vLLM 的 CPU 卸载各有问题；Mac 的 CPU 与 GPU 共用内存，「挪到 CPU 侧」腾不出内存，能一直挪到 SSD 的 Expert Streaming 与 Mac 特别合拍。</li>
+<li><strong>定位</strong>：试作版，原作者自己写明「AI 写的概念验证，不是能直接合并的代码」，API 还在与维护者讨论；每秒 13.9 个 Token 是用了 Strata 格式 Expert 文件的值，只按标准 3bit 流程能复现的是 10.0–11.6。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>一、引言</h3>
+<p>本地跑大语言模型首先撞上的墙是内存：Qwen3.8-Flash-Next 有 1800 亿参数，FP8 版文件约 186GB，32GB 的 MacBook 原样装不下。越过这堵墙的办法是「只从 SSD 读需要的部分」：Hugging Face 的工程师 2026 年 11 月 18 日在官方博客公开了实验，给 Transformers 加上 Expert Streaming 机制，在 32GB 的 M5 MacBook Pro 上让 180B 模型以每秒约 14 个 Token 跑了起来。本次验证确认了三点：公开代码真能让 180B 跑起来吗；内存能压到多小、速度掉多少；日语提问的回答速度与内容如何。</p>
+<h3>二、验证结果总览</h3>
+<p>先看结果总表：180B 跑起来了，加载约 4 秒，英文、日文都生成自然的文章；32GB 相当设置下短问题回答每秒约 18.5 个 Token；GPU 侧峰值约 24–25GiB；Expert 缓存压到 2GiB 仍有每秒约 11.8 个 Token；日语 3 问每秒约 22 个 Token，但内容有一部分与当前事实不符；踩过的坑是合盖睡眠、OS 缓存、Hugging Face API 限流。「内存装不下所以跑不了」变成了「内存越少只是慢一点」，这是最大的发现。</p>
+<h3>三、背景：MoE 是「每次只请少数专家」的模型</h3>
+<p>MoE 结构里装着很多叫 Expert 的小网络，每处理 1 个 Token，路由器就选一次「这个 Token 交给哪个 Expert」。Qwen3.8-Flash-Next 每层 512 个 Expert、每次只选 10 个，48 层共 24,576 个；处理 1 个 Token 的瞬间真正需要的只是 Expert 总体的约 2%。数一数 180B 的构成：路由器选用的 Expert 约 1208 亿参数，n-gram 表约 512 亿，常驻部分约 50 亿，图像与先行预测用（本次不用）约 31 亿；每 Token 一定会用到的部分只占总体约 3%。</p>
+<h3>四、机制：Expert Streaming 在做什么</h3>
+<p>想法很简单：每次都用的部分放内存，Expert 留在 SSD 上，需要哪个再读哪个；读过的 Expert 留在缓存里，下个 Token 再选中就不用重读。一个 MoE 层的流程是：① 路由器选出 10 个 → ② 缓存里有就直接用 → ③ 没有就从 SSD 读，满了就逐出最久未用的 Expert（LRU）→ ④ 10 个一起算一次。三个补充点：Expert 用 3bit 压缩保存（FP8 的 121GB 压到约 49GiB，1 个 2.15MB）；缓存是「一束槽位」，每层一张编号到槽位的表；等待时间的一个来源是与 CPU 的往返——每层要把选中的 Expert 编号复制到 CPU 侧确认，48 层意味着每 Token 往返 48 次。原作者从每秒约 10 个 Token 起步，叠加提前向 GPU 发指令、Metal 专用核、Strata 格式压缩 Expert 等，最终到每秒 13.9 个 Token；同一台 Mac 上专用引擎 Strata 是每秒 14.8 个 Token，只差约 6%。</p>
+<h3>五、验证环境</h3>
+<p>用的 Mac 是 M5 Max、内存 128GB，性能比原作者的 MacBook 高。环境对照：macOS 26.6.2；SSD 随机读 2.15MB 实测 1 并行约 7.1GB/秒、8 并行约 18GB/秒（原作者最大 7.4–7.7GB/秒）；PyTorch 2.15.0；Transformers 试作版首个提交（3a11816、5.23.0.dev0）；作者软件包 moe-expert-streaming（b5bc4f3）；Expert 3bit／常驻部分 8bit。「32GB 相当」的条件由三项设置构成：Expert 缓存 12GiB；不用 OS 文件缓存（bypass_page_cache=True）；环境变量 PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.30 把 GPU 可用内存限制在约 32GB。OS 与其他应用的用量无法完全复现，不是「与 32GB 的 Mac 完全相同」。</p>
+<h3>六、步骤：让 180B 跑起来</h3>
+<p>四步里最耗时的是下载。步骤 1 搭建环境：取原作者软件包、建 Python 3.12 虚拟环境，pip install -e . 会把试作版 Transformers 一起装进来；本次环境不允许 pip install -e 装取到的仓库，只装了试作版 Transformers、PyTorch 与 accelerate，软件包用 PYTHONPATH=src 加载；git+https 中途断掉时可用 tarball 取试作版首个提交。步骤 2 获取权重：转换脚本自动从 Hugging Face 获取 186GB 的 FP8 版；当时 Hugging Face 配信非常慢，改从 ModelScope 用 64MB 一段、16 路并行获取（线路总计约 23MB/秒），文件用 Hugging Face 公开的 SHA-256 哈希核对。步骤 3 转成 3bit：README 写的「约 5 小时」是含下载的时间，文件齐备时转换只用约 3 分钟（M5 Max）；生成 dense/ 9.2GiB、experts-q3/ 49GiB、ngram/ 48GiB 三个文件夹。步骤 4 加载并生成：load_qwen38 加载，cache_gib 是 Expert 缓存量；加载约 4 秒；计测用原作者的 bench.py（4 个英文问题各 200 Token、4,000 Token 读入、6,000 Token 文档后回答），用 caffeinate -is 防止睡眠。</p>
+<h3>七、验证 1：用小 MoE 确认机制</h3>
+<p>先用能装进内存的 OLMoE-1B-7B（64 个 Expert ×16 层，约 12.9GB）确认机制，只用 Transformers 试作版的功能就能跑。缓存量从 0.25GiB 变到 12.5GiB，3 个问题各答 128 个 Token，每种测 2 次；对照是全部按常规方式载入 GPU 内存（灰色，24.0 个 Token/秒）。两个结论：内存与速度只用缓存量一个数字就能调（1GiB 以下约 10 个 Token/秒，8GiB 约 38 个 Token/秒），这时 SSD 实际读取量用 iostat 测约 5GB/秒；全部 Expert 进缓存后约 90 个 Token/秒，比常规加载还快。另外，试作版内部计数器显示的读取量（一次回答约 280GB）比 iostat 实际值大得多，推测是把预读也算进去了，这里用 iostat 的值。</p>
+<h3>八、验证 2：180B 在「32GB 相当」条件下运行</h3>
+<p>结果与原作者的 32GB Mac 对比（Expert 12GiB 设置）：原作者 3bit 版 10.0、最终 Strata 版 13.9，本次验证 M5 Max 18.5（短问题回答，4 问中位数；两次实测 19.1 与 18.3）；4,059 个 Token 读入 453 与 371 个 Token/秒；6,062 个 Token 文档后回答 15.8 与 15.3；GPU 内存峰值 25.2 与 24.2GiB；缓存命中率 83–88%。比原作者快的原因：一是 Mac 性能差（SSD 随机读快 2 倍以上、GPU 更大），二是 11 月 14 日之后试作版的改进。内存峰值与原作者 25.4GiB 几乎相同，确认内存用量由设置决定。生成的文章：英文灯塔看守人故事开头自然；日语 3 问速度 22.3、21.8、22.6 个 Token/秒，命中率 77%、83%、88%；第 2 问 Python 函数正确，第 3 问标题与 Markdown 表格齐整，但混进了与当前事实不符的描述（希望号所需时间「约 2 小时 15 分～」、已结束的「车内售卖」当长处），这是模型本身知识的错误，不是 Expert Streaming 的问题。内存能减到多小：缓存 2GiB 仍有每秒约 11.8 个 Token，GPU 峰值 14.0GiB；2GiB 设置下把 GPU 可用内存限到约 16GB，也跑完了 4,059 个 Token 的读入（1,024 个 Token 一组，约 308 个 Token/秒）；但不能说成「16GB 的 Mac 也能跑」，峰值 14GiB 对 16GB 很紧，16GB 真机没有验证过。内存充裕的 Mac：用 OS 文件缓存时短问题回答 21.8 个 Token/秒，SSD 读取量从约 240GB 降到约 26GB。</p>
+<h3>九、多大的模型还能行</h3>
+<p>对主要 MoE 模型数了公开文件的内容，套用本次设置（Expert 3bit、常驻部分 8bit）估算；实际跑过的只有 Qwen3.8-Flash-Next。三个结论：Qwen3.8 是非常适合流式加载的形状，Expert 小（1 个 2.15MB）且数量多，每 Token 只用约 1GB；总量相近、Expert 大的模型吃亏，Qwen3-235B 每 Token 用约 6.2GB，是 Qwen3.8 的约 6 倍；数千亿参数级常驻部分先成问题，DeepSeek-V3.1 光常驻部分就约 19GB，64GB 以上的 Mac 才现实。估算方法：只用范围请求取各模型 safetensors 文件开头的「头部」，按名字含 experts 的权重与其他权重分开数；3bit Expert 按含 scale 等附加信息、每权重约 3.5bit 换算（从 Qwen3.8 实际转换结果 1 个 2.15MB 反推）。现在的试作版只能处理「标准形状」的 Expert，gpt-oss 这样带偏置项或权重转置的形状会直接报错。</p>
+<h3>十、实测感受：顺畅程度如何</h3>
+<p>评价表：加载 ◎（约 4 秒）；短问题回答 ○（每秒 18–22 个 Token，对话足够用）；长文档读入 ○（4,000 个 Token 约 9–11 秒，6,000 个 Token 后回答每秒约 15 个 Token）；内存用法 ◎（只用缓存量一个数字调，约 14–56GiB 范围内分阶段变化）；准备 △（186GB 下载、临时约 300GB 磁盘）；稳定性 △（睡眠与 OS 缓存让速度大幅波动）；正式功能吗 ×（试作版，还需要原作者的软件包）。体感上「180B 的模型在手头 Mac 上以普通聊天差不多的速度回答」让人吃惊；但正如原作者写的「用作编程助手还太慢」，需要反复对话的用途会觉得不够；想在手头试最新大模型、观察内部结构的话，作为工具已经够实用。</p>
+<h3>十一、故障排查</h3>
+<p>本次验证踩了几个坑，测速度时从上往下依次确认。症状与对策：① 速度每隔几分钟掉到 1/5、停住——Mac 合盖睡眠中，GPU 触发「Dark Wake Thermal Emergency」立刻睡眠；打开盖子、加 caffeinate -is，可用 pmset -g log 确认。② 加载核时报 ValueError（无法验证发行方信任状态）——Hugging Face API 限流（429）；等几分钟再取，取到后加 HF_HUB_OFFLINE=1。③ 快得离谱、超过 SSD 上限——刚下载、转换的文件还留在 OS 缓存里；除 bypass_page_cache=True 外，把文件移出缓存后再测。④ 交换分区增长、中途崩掉——内存不足；调低 cache_gib，长输入用 --prefill-chunk-size 1024，关掉浏览器等。⑤ 下载极端缓慢——配信方拥挤；从 ModelScope 等其他配信方用范围请求并行获取，再用哈希值核对。第 1 个尤其难察觉：合盖状态下开工，同一条件的速度从每秒 25 个 Token 摆到 5 个 Token，查明前一度怀疑 GPU 争用或其他进程。第 3 个容易在 128GB 大内存 Mac 上踩中：macOS 没有不用管理员权限清空 OS 缓存的办法，办法是把文件以「不进缓存的设置」重写并替换。之后确认文件读取速度回到 SSD 本来的值（1 并行约 7GB/秒）才开始计测。</p>
+<h2>局限</h2>
+<ul>
+<li>只在 M5 Max、128GB 的 Mac 上验证，「32GB 相当」是设置模拟出来的，不是 32GB 真机；16GB 的 Mac 没有验证过。</li>
+<li>实际跑过的只有 Qwen3.8-Flash-Next；其他模型的估算是计算上的参考，不是实测。</li>
+<li>试作版：原作者自己写明是 AI 写的概念验证，不是能直接合并的代码；API 还在讨论中；每秒 13.9 个 Token 的配置用的是 Strata 格式 Expert 文件，标准 3bit 流程复现的是 10.0–11.6。</li>
+<li>3bit 化的质量影响这次没有测；日语回答里出现了与当前事实不符的描述，是模型本身知识的错误。</li>
+<li>速度受睡眠与 OS 缓存影响很大；试作版内部计数器的读取量（一次回答约 280GB）与 iostat 实际值差距大，这里用 iostat 的值。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>MoE 推理的内存账</strong>：先数「每 Token 必用的常驻部分」占多少（这里约 3%），再看 Expert 的大小与数量；流式加载成立的条件是「常用部分小、Expert 小而多」。</li>
+<li><strong>缓存量是唯一的调节旋钮</strong>：内存与速度只用 Expert 缓存量一个数字就能调；命中率超过 9 成后，瓶颈从 SSD 读取移到 GPU 计算与 CPU 往返，再加缓存也不提速。</li>
+<li><strong>测速的两条铁律</strong>：合盖睡眠与 OS 文件缓存都会让数字失真；测前确认「没有在睡眠」「没有用 OS 缓存」，并用 iostat 看真实的 SSD 读取量。</li>
+<li><strong>估算大模型是否可跑</strong>：看常驻部分大小与每 Token 读取的 Expert 量，不是总参数量；Expert 带偏置项或权重转置的形状，现有试作版处理不了。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
