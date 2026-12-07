@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sub-Top反馈循环Transformer:验证损失降0.0088,墙钟时间却慢2倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Sub-Top反馈循环Transformer:验证损失降0.0088,墙钟时间却慢2倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://amund.blog/looped-transformers-modded-nanogpt-negative-result/">https://amund.blog/looped-transformers-modded-nanogpt-negative-result/</a></div>
+<h1>Sub-Top 反馈循环 Transformer：验证损失降 0.0088，墙钟时间却慢 2 倍（4⭐，No.191）</h1>
+<ul>
+<li>原文：Looped Transformers on a 30-Second LLM Pretraining Speedrun: Better Loss, 2× Too Slow，Amund 个人博客</li>
+<li>原文链接：https://amund.blog/looped-transformers-modded-nanogpt-negative-result/</li>
+<li>收藏日期：2026-12-07</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：循环 Transformer、Sub-Top Feedback、TailAverages、modded-nanogpt、H100、墙钟时间、验证损失、profiler、CUPTI、NCCL</li>
+</ul>
+<h2>一句话要点</h2>
+<p>在 29.90 秒的 modded-nanogpt 8×H100 基线之上，Sub-Top Feedback 把验证损失从 3.2767 降到 3.2679（−0.0088），1×H100 上 3 个种子全部复现；但 9 层无梯度 Pass 1 让每 0.001 损失的墙钟时间涨到 408 毫秒，是单遍训练 167–239 毫秒的 1.7–2.4 倍——在已经算力饱和的 H100 上，损失更好、秒表更慢，没能打破 29.90 秒。</p>
+<h2>为什么值得读</h2>
+<p>这是一篇少见的、把负结果讲出完整因果链的实验记录。四个循环 Transformer 思路先在 1×H100 上便宜筛选（总成本约 9 美元），三种快速出局、一种晋级；晋级者在 8×H100 上先被 TailAverages 评估机制“伏击”（晚开 974 步，验证损失炸了 +0.0179），把开启步挪到 595 步、对齐评测窗口后才露出真实收益（−0.0088，3/3 种子复现）；最后被墙钟时间一票否决——配对记分表、历次纪录换算表、Stage 3 的 CUPTI profiler trace 三层证据互相印证，讲清了“参数受限时是真胜利、30 秒秒表上不是”的边界。附带一个可直接复用的教训：后期架构改动与滑动平均评估窗口不对齐时，评估值会先炸掉再变好。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>Sub-Top Feedback 是唯一晋级的循环思路。</strong> 跑一个快速、无梯度的 Pass 1（0–8 层），取次顶层表示 h₈（输出头之下一层），过一个零初始化的线性投影，在初始 x0 跳接锚点之后注入 Pass 2（全部 11 层）。1×H100 上 3/3 种子好 −0.0034（−0.00339 ± 0.00116，配对 t = −5.06），且不增加主干参数。</li>
+<li><strong>注入位置是成败手。</strong> 在 x0 跳接之前注入会污染共享嵌入空间（+0.098 爆炸）；把 Pass 1 停在第 6 或第 7 层会完全毁掉收益（+0.0021 / +0.0025）。只有真正的次顶层（L=9）给出干净的胜利。</li>
+<li><strong>三种思路快速出局。</strong> Dory 行范数钳制 +0.0192（ANVIL 优化器已用 wd = 2.25 平滑归一化行能量，硬钳制是在跟优化器对着干）；逐通道残差门在 3 个配对种子上 +0.0010 至 +0.0014（单 600 步种子曾显 −0.0013，系噪声；此前还用显式 fp32 列求和修掉一个 bfloat16 反向规约 NaN）；稀疏回环注意力 +0.0006 且 8×H100 上慢 3.13 秒（即便写了单遍融合 Triton 前向+反向核；基线已有 x0 残差门、值跳接与密集跨层混合 MUDD，几乎没有未开发的跨层信号可挖）。</li>
+<li><strong>TailAverages 伏击：晚开 974 步炸了 +0.0179。</strong> 8×H100 用最后 298 步（755–1053 步）的滑动平均做评估；第 974 步才打开反馈时，73% 的平均主干权重完全没经过反馈训练，而新的反馈投影本身根本没被平均——一个实时的反馈信号被喂进了一个基本没循环过的平均模型。第二个种子上也重复出现 +0.0069。</li>
+<li><strong>开启步扫掠验证了诊断。</strong> START = 974（hot）3.2946（+0.0179）；START = 974（mid）3.2763（−0.0004）；START = 848（205 步激活）3.2732（−0.0035）；START = 595（458 步激活）3.2679（−0.0088，复现 3.2686）。每 0.001 损失的墙钟代价一路收敛：1,225 → 466 → 408 毫秒。</li>
+<li><strong>墙钟裁决：每 0.001 损失 408 毫秒对 167–239 毫秒。</strong> 最强工作点（START=595）上，9 层 Pass 1 多花 3.59 秒，能耗 46.1 Wh 对 43.2 Wh。基线在 H100 上已经算力饱和：多做一次 9 层 Pass 1（约 +7.8 毫秒/步），必须每 FLOPs 多学近两倍才能在墙钟上赚回来。</li>
+<li><strong>提前截断也追不上纪录。</strong> 即便把 START=595 提前截断、花掉全部 −0.0088 的损失盈余、正好停在 3.278，换算后仍在 31.4–32.0 秒左右，比 30.58 秒、30.05 秒与 29.90 秒那三次慢 0.8–2.1 秒。实验就此停止，跳过了约 20 美元的 12 轮认证。</li>
+<li><strong>Profiler 指明下一秒藏在哪里。</strong> Stage 3 里计算流 7 占满 96.4%，9 层 Pass 1 的 7.1 毫秒块紧贴 Pass 2（8.9 毫秒）之前，基本没有空闲可藏第二遍；全 softmax 头与损失占 Stage 3 全部核时间 16.2%（8.44 毫秒/步）；多 GPU 通信占 9.66%（原始 NCCL 5.03 毫秒/步）。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>一、从时间上的循环到深度上的循环</h3>
+<p>2017 年 Transformer 接管之前，RNN 与 LSTM 围绕显式的时间循环构建：同一套权重按 token 顺序复用，隐藏状态一步一步往前传——参数效率高，但第 100 个 token 必须等前 99 个算完，GPU 大部分时间空转。Transformer 用固定层数堆叠并行处理全部 token（modded-nanogpt 里是 11 层），FlashAttention、RoPE、分组查询注意力、FP8 张量核心、稀疏 MoE 等硬件友好变体把单遍 Transformer 变成不知疲倦的 GPU 矩阵乘法引擎，modded-nanogpt 速度竞赛因此把 GPT-2 规模预训练从 45 分钟压到 8×H100 上不到 30 秒。循环 Transformer 问的是：如果保持全部 token 并行，但把 RNN 式的循环带回深度方向呢？不增加参数，把中间隐藏状态反馈回堆叠，用同一套权重再跑第二遍——让模型在预测下一个 token 之前“想两遍”。落实到代码只有几行 diff：把 Jay Mody 的 40 行 NumPy GPT-2（picoGPT）里 <code>for block in blocks</code> 的单遍改成 <code>for _ in range(n_loops)</code> 套两层循环。</p>
+<p>这个想法的 lineage 很深：Universal Transformers（Google Brain / DeepMind，2018）首次提出沿深度共享层；Feedback Transformer（Facebook AI Research，2020）证明高层注意力记忆反馈回低层能在自回归语言建模与长文档摘要上超越 RNN 与 Transformer；2026 年 11 月一个星期里三个团队同时发了实锤——字节跳动的 Ouro（自蒸馏 2 遍循环、深度 19 层、3B 密集模型）、Thinking Machines Lab 的 Sub-Top Feedback、Z.ai（智谱）的 Loopback Transformer（统一视角论文）。同期有报道称 OpenAI、Google DeepMind、Anthropic 的大模型训练负责人正在评估类似的循环思路。</p>
+<h3>二、1×H100 上筛选四种循环思路，三种快速出局</h3>
+<p>在租昂贵的 8×H100 节点之前，四种思路都挂在干净的开关后面，在单张 H100 上便宜筛选（总成本约 9 美元）。单位说明：竞速者常用毫纳特（mnats）衡量微小的验证损失变化，1 mnat = 0.001 交叉熵验证损失，越低越好，Track 1 要求完赛时不高于 3.2800。</p>
+<p>Dory 行范数钳制（+0.0192，第一轮出局）：循环模型常用把权重行范数钳制回初始尺度来稳定重复前向，但基线里的 ANVIL 优化器已经用谨慎的权重衰减（wd = 2.25）平滑地归一化更新行能量、塑造权重范数，硬钳制是在跟优化器对着干。逐通道残差门（+0.0010 至 +0.0014，第三轮出局）：把基线标量残差混合权重扩展成 768 个逐通道门，单 600 步种子上曾显 −0.0013，此前还用显式 fp32 列求和修掉一个 bfloat16 反向规约 NaN，但在三个配对的 1,500 步种子上收益完全消失。稀疏回环注意力（+0.0006、慢 3.13 秒，出局）：让后层注意力回看前层激活，甚至写了定制的单遍融合 Triton 前向+反向核来消除额外显存流量，即便在 8×H100 上完全融合还是多花 3.13 秒、损失还略差（3.2773 对 3.2767）——基线已有 x0 残差门、值跳接与密集跨层混合（MUDD），几乎没有未开发的跨层信号可挖。</p>
+<p>Sub-Top Feedback 晋级：受《别反馈最后一层》（2026 年 11 月）启发，Pass 1 无梯度跑 0–8 层，取次顶层 h₈，过零初始化线性投影，在 x0 跳接锚点之后注入 Pass 2。两个早期教训让方法成立：x0 之前注入污染共享嵌入空间（+0.098 爆炸），Pass 1 停在第 6/7 层毁掉收益（+0.0021 / +0.0025）。只有 L=9 给出 3/3 种子胜利。</p>
+<h3>三、8×H100 上的反转 #1：TailAverages 伏击</h3>
+<p>带着 1×H100 上 3 个种子的结果，租了一台 8×H100 SXM5 节点（NV18 NVSwitch，RunPod），在最后的 taper 阶段（第 974 步，共 1,053 步）打开 Sub-Top Feedback，预期只多花 0.49 秒算力换一次精准的损失下降。结果验证损失反而炸了 +0.0179（3.2946 对 3.2767），第二个种子上重复 +0.0069。</p>
+<p>诊断：1×H100 评估的是最终模型权重本身；8×H100 上基线评估的是 TailAverages——最后 298 步（755–1053 步）的滑动平均。第 974 步才打开反馈，73% 的平均主干权重完全没经过反馈训练，而新的反馈投影本身根本没被平均。把开启步往前挪、让反馈覆盖更多直至 100% 的 TailAverages 窗口，扫掠结果验证了诊断：974 hot +0.0179、974 mid −0.0004、848 −0.0035、595 −0.0088（复现 3.2686）。在 3.28 前沿附近，这是一次巨大、可复现的样本效率提升，而且零额外主干参数。</p>
+<h3>四、反转 #2：损失更好，秒表慢 2 倍</h3>
+<p>8×H100 配对记分表（每轮 1,053 步，同一节点）：基线冷启动 s42 30.35 秒 / 3.2767 / 39.9 Wh；基线热启动 s43 30.12 秒 / 3.2796 / 43.2 Wh；Sub-Top START=974（hot）31.54 秒 / 3.2946 / +0.0179 / 冲击 / 44.6 Wh；START=974（mid）31.02 秒 / 3.2763 / −0.0004 / 1,225 毫秒 / 44.5 Wh；START=848 31.75 秒 / 3.2732 / −0.0035 / 466 毫秒 / 46.0 Wh；START=595 33.71 秒 / 3.2679 / −0.0088 / 408 毫秒 / 46.1 Wh；START=595 复现 33.95 秒 / 3.2686 / −0.0081；融合回环注意力 33.25 秒 / 3.2773 / +0.0006 / 退化 / 44.7 Wh。</p>
+<p>裁决数字：单遍基线在 3.28 附近多跑几步，每 0.001 验证损失大约只花 167–239 毫秒；最强工作点上 Sub-Top Feedback 的 9 层 Pass 1 多花 3.59 秒，合每 0.001 损失 408 毫秒，即标准单遍训练的 1.7–2.4 倍。原因在算力饱和：基线在 H100 上每个 GPU 核心都已忙不过来，多做一次 9 层 Pass 1（约 +7.8 毫秒/步）必须每 FLOPs 多学近两倍才能在墙钟上赚回来。Sub-Top Feedback 在参数受限或数据受限时是真正的胜利，只是在 8×H100 上跑 30 秒秒表时不是。</p>
+<p>历次纪录尝试的跨节点估算（以配对基线为锚：昨天认证节点 29.90 秒对今天节点热启动 30.12 秒，节点速度差 +0.74%）：基线尝试 #3（11 月 22 日）29.90 秒 / 3.2778 / 实测（12 轮）；caraxesml（11 月 19 日）30.05 秒（GKE 上 30.25 秒）/ 3.2795 / +0.15 秒；尝试 #2（10 月 31 日）30.58 秒（PR 报告 30.67 秒）/ 3.2786 / +0.68 秒；francesco-prignano（10 月 25 日）31.29 秒 / ≤ 3.28 / +1.39 秒；Sub-Top START=595 提前截断估计约 31.4–32.0 秒 / 约 3.278 / +1.5 至 +2.1 秒；融合回环注意力约 33.01 秒 / 3.2773 / +3.11 秒；Sub-Top START=595 完整约 33.47 秒 / 3.2679 / +3.57 秒；尝试 #1（10 月 18 日）34.86 秒 / ≤ 3.28 / +4.96 秒。31 秒以下的区间已经紧到 3 秒的架构开销就能抹掉整整一个月的系统优化收益。</p>
+<h3>五、GPU profiler 里还剩多少空间</h3>
+<p>关闭 8×H100 节点之前抓了 Rank-0 的完整 NVIDIA CUPTI trace，覆盖全部三个训练阶段，包括 Stage 3 Taper（第 980–983 步），模型在那里切换到完整的 50,304 token softmax。两处明确的系统目标直接从 Stage 3 trace 里跳出来：</p>
+<ul>
+<li><strong>计算流 7 占满 96.4%</strong>——Pass 1 的 9 层循环约 7.1 毫秒块，紧贴 Pass 2（8.9 毫秒）之前，基本没有空闲间隙。任何额外的循环计算都必须跟已占满的 GPU 抢时间。</li>
+<li><strong>全 softmax 头 + 损失占 Stage 3 全部核时间 16.2%</strong>（8.44 毫秒/步）：前向 + 交叉熵 + 输入梯度约 6.6 毫秒，权重梯度约 2.1 毫秒，之前还有 1.5 毫秒转置拷贝。分层 softmax 头（Stage 1/2 已经这样做）加上融合的 CrossEntropyLMHead 有望大幅压缩这一块。</li>
+<li><strong>多 GPU 通信占 Stage 3 GPU 时间 9.66%</strong>（原始 NCCL 5.03 毫秒/步）：梯度 ReduceScatter（7.89 毫秒 / 4 步）、每 4 步一次 n-gram 嵌入 all_to_all（7.04 毫秒 / 4 步，把第 983 步推到 51.9 毫秒对 47.6 毫秒）、权重 AllGather（4.72 毫秒 / 4 步）。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>实验提前停止，跳过了约 20 美元的 12 轮认证；最强工作点的 −0.0088 在 8×H100 上只有一次复现（3.2686），没有 12 轮统计背书。</li>
+<li>历次纪录尝试的对比是跨节点估算（以配对基线 29.90 秒对 30.12 秒、+0.74% 锚定），不是同一节点上的重跑。</li>
+<li>结论只覆盖 8×H100 SXM5、30 秒秒表这个极端算力饱和场景；作者明确指出，在参数受限或数据受限的场景里 Sub-Top Feedback 是真正的胜利，本文的墙钟否决不适用于那些场景。</li>
+<li>附录里的 NumPy 中间层循环与 Sub-Top Feedback 变体代码未随正文展开（原文附录），本文精读只取正文结论。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>后期架构改动要对齐评估窗口。</strong> 评估用滑动平均（TailAverages）时，改动必须在窗口开始前就打开，否则评估值先炸后好——先看到 +0.0179 再看到 −0.0088，中间只差一个开启步。</li>
+<li><strong>样本效率与墙钟效率是两个账本。</strong> −0.0088 的损失改进是真的，但要换算成“每 0.001 损失多少毫秒”再跟基线的 167–239 毫秒比，算力饱和时多一遍前向必须每 FLOPs 多学近两倍才划算。</li>
+<li><strong>便宜筛选、贵节点验证。</strong> 四个思路先在 1×H100 上用约 9 美元筛掉三个，只把一个送上 8×H100；筛选时用配对多种子（3 个 1,500 步种子）而不是单种子看 −0.0013 的幻觉。</li>
+<li><strong>Profiler 先于架构。</strong> 计算流 96.4% 占满时，任何“再加一遍”的想法都先算空闲间隙；Stage 3 里 16.2% 的全 softmax 头与 9.66% 的多 GPU 通信是更便宜的下一秒。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
