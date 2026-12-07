@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QAD 蒸馏：Inkling 2 Mini 最后 4 层 MXFP8 转 NVFP4，精度近无损 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>QAD 蒸馏：Inkling 2 Mini 最后 4 层 MXFP8 转 NVFP4，精度近无损</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://cfc87.github.io/blog/end-to-end-nvfp4-inkling-2-mini/">https://cfc87.github.io/blog/end-to-end-nvfp4-inkling-2-mini/</a></div>
+<h1>QAD 蒸馏：Inkling 2 Mini 最后 4 层 MXFP8 转 NVFP4，精度近无损（4⭐，No.190）</h1>
+<ul>
+<li>原文：Serving Inkling 2 Mini Below Its Training Precision，Fanchao Chen 个人博客</li>
+<li>原文链接：https://cfc87.github.io/blog/end-to-end-nvfp4-inkling-2-mini/</li>
+<li>收藏日期：2026-12-07</li>
+<li>星级：4⭐</li>
+<li>主题：低精度量化</li>
+<li>标签：QAD、NVFP4、MXFP8、Inkling 2 Mini、量化感知蒸馏、KV 缓存、RTX 5090、SGLang、DSpark</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Inkling 2 Mini 的 24 层专家里，0–19 层以 NVFP4 发布，20–23 层为训练稳定留在 MXFP8。把最后这 4 层也转成 NVFP4 后检查点从 19.53 GB 缩到 17.61 GB，释放 1.8 GiB 显存；直接做 PTQ 会在 LiveCodeBench Pro 上掉 2.1 分，而量化感知蒸馏（QAD）只用 0.048B 训练 token 就把精度恢复到近无损——11 项基准里 8 项达到或超过官方版。省出的显存在单张 RTX 5090 上直接换成 KV 缓存：Standard 配置多 44%（81,792 → 118,016 token），DSpark 配置多 70%（47,360 → 80,512 token），并发吞吐最高提升 39%，4 个 Agent 会话并发时首 token 时间减半，DSpark 下长上下文 Agent 会话达到 285 tok/s，比官方版最优方案快 77%。</p>
+<h2>为什么值得读</h2>
+<p>这篇把“训练精度”和“部署精度”拆成两件事讲清楚：Inkling 2 Mini 用端到端 4 位训练（预训练到 SFT 再到 RL，MoE 专家全程跑 NVFP4 前向），发布时约 20 GB 的检查点直接以 NVFP4 形态提供（比 BF16 少 3.6 倍位宽，Blackwell 原生加速）；但为训练稳定，最后 1/6 的层留在 MXFP8。部署时这四层并不需要高精度——QAD 以官方版为教师、端到端 NVFP4 模型为学生，只更新转过来的四层专家层，最小化两者输出分布的 token 级 KL 散度，0.048B token 就恢复精度。每一处结论都有可复现的对照数字：11 项基准的完整对照表（表 1）、KV 缓存容量、三种输入输出长度下的并发吞吐曲线、四会话 Agent 回放的首 token 时间与请求延迟、DSpark 下每用户输出速度。更值得学的是判断方法：单请求 150–165 tok/s 时多出来的缓存毫无区别，差距只在并发超过 4–8 个请求、官方版 KV 缓存耗尽开始排队之后才拉开；DSpark 下官方版 47,360 token 的缓存装不下超过 44K token 的会话，在第一个 50,700 token 的会话上直接失败——这时多出来的 1.8 GiB 是能不能跑的区别，不是快多少的区别。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>训练精度不是部署精度的下限。</strong> 训练时要稳定跑 4 位所需要的精度，和部署时所需要的精度不是一回事。这是首次证明：一个原生 NVFP4 训练的模型，可以用比训练时更激进的 NVFP4 方案来服务，而轻量 QAD 能把精度恢复到近无损。</li>
+<li><strong>最后四层是 MXFP8，原因是训练稳定。</strong> Thinking Machines 把最后 16.6% 的层保留在更高精度，用 MXFP8 而不是 BF16 计算。Inkling 2 Mini 的 0–19 层专家以 NVFP4 发布，20–23 层仍留在 MXFP8；部署时转成 NVFP4 释放 1.8 GiB 显存。</li>
+<li><strong>转换配置与 0–19 层完全相同。</strong> 采用 W4A4 NVFP4：专家权重与激活都跑 NVFP4，每 16 个值一组配 FP8 E4M3 缩放因子，权重另有每专家一个 FP32 外层缩放因子，激活另有每 token 一个外层缩放因子。检查点从 19.53 GB 缩到 17.61 GB，注意力、嵌入与 KV 缓存格式保持不变。</li>
+<li><strong>直接 PTQ 的代价集中在代码与 Agent 任务。</strong> 11 项基准里，LiveCodeBench Pro 掉 2.1 分，SuperGPQA、LiveCodeBench v6、LongBench Pro 与 AutomationBench 各掉 0.5 至 0.7 分。</li>
+<li><strong>QAD 只在前向模拟量化，反向保持高精度。</strong> 与原生量化训练不同——后者为省训练算力把前向与反向都量化——QAD 只在前向模拟 NVFP4 量化，反向梯度与优化仍保持高精度；损失是教师与学生输出分布的 token 级 KL 散度：<code>ℒ_QAD = D_KL(p_teacher ‖ p_student) = Σ_{y∈V} p_teacher(y|x) · log[p_teacher(y|x) / p_student(y|x)]</code>。只有转过来的四层专家层参与更新，模型其余部分保持冻结，恢复精度只需要 0.048B 训练 token，代码与数据将随论文一同开源。</li>
+<li><strong>QAD 之后 8/11 达到或超过官方版。</strong> LiveCodeBench Pro 的回落完全抹掉（62.0% → 64.1%），AIME/HMMT 组合与 LongBench Pro 上的 PTQ 小幅下滑扭转为小幅领先，BeyondAIME/OlymMATH-Hard/Apex 与 τ²-bench 进一步拉开差距。只有三项仍略低于基线：SuperGPQA（−0.5）、LiveCodeBench v6（−0.4）与 AutomationBench（−0.1）。表 1 完整数字：推理 AIME·HMMT·BRUMO·SMT·CMIMC 96.1/95.9/96.2、BeyondAIME·OlymMATH-Hard·Apex 77.1/77.2/77.8、GPQA Diamond 86.3/86.7/86.8、SuperGPQA 64.4/63.8/63.9；代码 LiveCodeBench v6 81.9/81.4/81.5、LiveCodeBench Pro 64.1/62.0/64.1；长上下文 LongBench Pro 63.5/63.0/63.6、MRCR 87.3/88.2/88.2；Agent BFCL 59.4/59.6/59.6、τ²-bench 85.2/85.5/86.4、AutomationBench 57.8/57.1/57.7（官方版/端到端 NVFP4/端到端 NVFP4 + QAD）。</li>
+<li><strong>省出的显存直接进了 KV 缓存。</strong> 单张 32 GB 的 RTX 5090 上，1.8 GiB 的节省换来 Standard 配置 KV 缓存 +44%（81,792 → 118,016 token），DSpark 配置 +70%（47,360 → 80,512 token）。DSpark 要为推测解码预留额外显存，基线预算本来就更紧，相对涨幅反而更大。</li>
+<li><strong>单请求无区别，并发超过 4–8 个请求后拉开差距。</strong> 单个请求时两个模型都以每秒 150 到 165 token 生成；超过 4–8 个并发请求后，官方版 KV 缓存耗尽、吞吐见顶、新请求开始排队，端到端 NVFP4 继续扩展，输出吞吐最高高出 39%（三种输入输出长度下：1K/1K 586 对 422、1K/8K 449 对 358、8K/1K 376 对 307 tok/s）。</li>
+<li><strong>排队直接反映在等待时间上。</strong> 8 个并发请求时，中位首 token 时间：1K 输入/1K 输出 2.3 秒 → 0.13 秒（降低约 18 倍），1K 输入/8K 输出 14.9 秒 → 2.1 秒（降低约 7 倍），8K 输入/1K 输出 12.2 秒 → 3.3 秒（降低约 3.7 倍）。</li>
+<li><strong>长上下文 Agent 会话：DSpark 下是能不能跑的区别。</strong> 回放的 AgentX 轨迹每个会话至少 44K token。Standard 配置下 4 个会话共享 GPU，平均首 token 时间减半（3.85 秒 → 1.87 秒），平均请求延迟降低 25%（7.83 秒 → 5.89 秒），15 分钟内多完成 9% 的请求。开启 DSpark（上下文上限从手册默认的 32,768 token 提高到 65,536 token）后，官方版 47,360 token 的 KV 缓存容纳不下这些会话，在第一个超过它的会话（50,700 token）上直接失败；端到端 NVFP4 逐个服务时每用户 285 tok/s（p90），比官方版最优方案快 77%。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>一、不是所有专家层都真正是 4 位</h3>
+<p>Inkling 2 Mini 是 Thinking Machines Lab 开源的多模态 MoE 模型，总参数 26.4B，24 层、有效激活参数 5.4B，上下文 1M。它采用端到端 4 位训练方法：从预训练到 SFT 再到 RL 的每个阶段，MoE 专家层都跑 NVFP4 前向，所以发布时约 20 GB 的检查点直接以 NVFP4 形态提供，比 BF16 少 3.6 倍的位宽，在 Blackwell GPU 上原生加速，不需要做训练后量化（PTQ）。但即便如此，也不是所有专家层都真正是 4 位：因为把所有层都训成 NVFP4 并不稳定，Thinking Machines 把最后 1/6 的层留在 MXFP8。Inkling 2 Mini 的 0–19 层专家以 NVFP4 发布，20–23 层仍留在 MXFP8。这四层留在 MXFP8 是为了训练稳定，不是为了推理。部署时把它们量化到 NVFP4，能释放 1.8 GiB 显存，实现端到端 NVFP4 服务；直接做 PTQ 会损失精度，尤其是在代码与 Agent 任务上。用即将发表的论文中的 QAD 方法，只用 0.048B 训练 token 就能把精度恢复到近无损，而在单张 RTX 5090 上，释放的显存换来更大的 KV 缓存、更高的并发吞吐，以及官方版根本容纳不下的长上下文推测解码。Artificial Analysis 的智能—有效参数量帕累托图上，Inkling 2 Mini 落在前沿附近。</p>
+<h3>二、端到端 NVFP4 要付出什么代价</h3>
+<p>要把 20–23 层 MoE 专家从 MXFP8 转到 NVFP4，采用与 0–19 层相同的 W4A4 NVFP4 配置：专家权重与激活都跑 NVFP4，每 16 个值一组配 FP8 E4M3 缩放因子，权重另有每专家一个 FP32 外层缩放因子，激活另有每 token 一个外层缩放因子。这样检查点从 19.53 GB 缩到 17.61 GB，注意力、嵌入与 KV 缓存格式保持不变。直接对这四层做 PTQ，精度代价很明确：在覆盖推理、代码、长上下文与 Agent 任务的 11 项基准测试里，LiveCodeBench Pro 掉了 2.1 分，SuperGPQA、LiveCodeBench v6、LongBench Pro 与 AutomationBench 各掉 0.5 至 0.7 分。</p>
+<h3>三、用 QAD 把精度蒸回来</h3>
+<p>量化感知蒸馏（QAD）以更高精度的模型为教师、量化后的模型为学生，通过最小化两者输出分布之间的 token 级 KL 散度来训练量化模型。与原生量化训练不同——后者为省训练算力，把前向与反向都量化——QAD 只在前向模拟 NVFP4 量化，反向梯度与优化仍保持高精度。在这套设置里，官方发布版当教师，端到端 NVFP4 模型当学生，只有转过来的四层专家层参与更新，模型其余部分保持冻结。按即将发表的论文中的方法，恢复精度只需要 0.048B 训练 token，代码与数据将随论文一同开源。整体来看，端到端 NVFP4 + QAD 在 11 项基准中的 8 项上达到或超过官方版：完全抹掉 LiveCodeBench Pro 的回落（62.0% → 64.1%），把 AIME/HMMT 组合与 LongBench Pro 上的 PTQ 小幅下滑扭转为小幅领先，并在 BeyondAIME/OlymMATH-Hard/Apex 与 τ²-bench 上进一步拉开差距；只有 SuperGPQA（−0.5）、LiveCodeBench v6（−0.4）与 AutomationBench（−0.1）仍略低于基线。表 1 的测试方法：所有测试均在温度 1.0 下采样，GPQA Diamond 每题平均 16 个样本，SuperGPQA 与 LiveCodeBench Pro 各 4 个，LongBench Pro 与 MRCR 各 2 个，其余 8 个；首个数学行汇总 433 道 2025–2026 年竞赛题，第二行汇总 246 道；SuperGPQA 用科学子集，BFCL 用多轮子集，τ²-bench 覆盖全部三个领域。</p>
+<h3>四、在 RTX 5090 上部署</h3>
+<p>在 32 GB 显存的 GPU 上，端到端 NVFP4 省出的 1.8 GiB 直接进了 KV 缓存。SGLang 的 Inkling 2 Mini 部署手册提供两种 RTX 5090 配置：Standard 配置与 w/ DSpark（推测解码）配置，下面的测量全部按手册里的启动命令原样跑，只在 DSpark 下按后文说明调整了上下文上限。</p>
+<p><strong>KV 缓存容量。</strong> DSpark 要为推测解码预留额外显存，基线 KV 缓存预算本来就更紧，所以同样的 1.8 GiB 节省，相对涨幅反而更大：DSpark 下 +70%（47,360 → 80,512 token），Standard 模式下 +44%（81,792 → 118,016 token）。</p>
+<p><strong>并发下的吞吐与排队。</strong> 单个请求时，多出来的 KV 缓存没有区别：两个模型都以每秒 150 到 165 token 生成，因为转过来的四层只占每次生成读到的权重里很小一部分。请求一共享 GPU，差距就拉开了。超过 4 到 8 个并发请求后，官方版的 KV 缓存耗尽、吞吐见顶、新请求开始排队，而端到端 NVFP4 继续扩展，输出吞吐最高高出 39%。排队直接反映在等待时间上：8 个并发请求时，三种输入输出组合下的中位首 token 时间都大幅下降——1K 输入/1K 输出 2.3 秒 → 0.13 秒（降低约 18 倍），1K 输入/8K 输出 14.9 秒 → 2.1 秒（降低约 7 倍），8K 输入/1K 输出 12.2 秒 → 3.3 秒（降低约 3.7 倍）。</p>
+<p><strong>长上下文 Agent 负载。</strong> Agent 会话对 KV 缓存容量格外敏感，因为每轮都要带上完整对话历史；回放的 AgentX 轨迹里，每个会话至少 44K token。Standard 配置下，两个模型都能容纳这些会话，多出来的缓存在并发时见效：4 个 Agent 会话共享 GPU 时，端到端 NVFP4 把平均首 token 时间缩短一半（3.85 秒 → 1.87 秒），平均请求延迟降低 25%（7.83 秒 → 5.89 秒），15 分钟内多完成 9% 的请求（图内数字：首 token 时间均值 3.9 秒 → 1.9 秒、p90 10.6 秒 → 4.7 秒；请求延迟均值 7.8 秒 → 5.9 秒、p90 20.2 秒 → 12.6 秒）。开启 DSpark——把上下文上限从手册默认的 32,768 token 提高到 65,536 token，这样超过 44K token 的会话才能跑——多出来的显存就成了能不能跑的区别：官方版 47,360 token 的 KV 缓存容纳不下这些会话，在第一个超过它的会话（50,700 token）上直接失败；端到端 NVFP4 的缓存足以容纳，逐个服务时每用户 285 tok/s（p90），比官方版最优方案快 77%（官方版 Standard 配置每用户 161 tok/s，端到端 NVFP4 Standard 配置 164 tok/s，官方版 DSpark 配置直接失败）。</p>
+<h3>五、结论</h3>
+<p>训练时要稳定跑 4 位所需要的精度，和部署时所需要的精度不是一回事。据了解，这是首次证明：一个原生 NVFP4 训练的模型，可以用比训练时更激进的 NVFP4 方案来服务，而轻量 QAD 能把精度恢复到近无损。即便只在 Inkling 2 Mini 的单 GPU 部署里，只转最后四层 MXFP8 专家层，就已经在 KV 缓存容量、吞吐与延迟上带来大幅收益。更广义地看，部署前做 QAD 这类适配，有望弥合精度差距，解锁比训练能稳定支撑的更激进的低精度服务配置，效率收益可观。</p>
+<h2>局限</h2>
+<ul>
+<li>评测只覆盖单张 RTX 5090、SGLang 部署手册的两种配置；多卡、其他推理框架或更大并发下的收益没有测量。</li>
+<li>表 1 的 11 项基准里仍有 3 项略低于官方版（SuperGPQA −0.5、LiveCodeBench v6 −0.4、AutomationBench −0.1），“近无损”不是逐项无损。</li>
+<li>QAD 论文与代码、数据在文章发表时尚未发布（“即将发表”），0.048B token 的恢复成本与方法细节无法独立复核。</li>
+<li>AgentX 回放是特定轨迹（每会话至少 44K token），结论对更短或更长会话的适用性没有直接证据；DSpark 下 285 tok/s 是逐个服务、每用户 p90 的口径，不是并发下的吞吐。</li>
+<li>吞吐曲线用随机 token 提示词测量，三种输入输出长度组合下的 39% 是峰值相对提升，不是全并发区间的平均值。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>训练精度与部署精度分开定。</strong> 为训练稳定保留的高精度层，部署时不一定需要；先问“这层留在高精度是为了训练还是推理”，再决定要不要转低精度。</li>
+<li><strong>只更新转过来的层，冻结其余部分。</strong> QAD 里只有四层专家层参与更新，恢复成本压到 0.048B token；适配范围越小，恢复越便宜。</li>
+<li><strong>前向模拟量化、反向保持高精度。</strong> 比原生量化训练更便宜的蒸馏配方：不碰反向的量化，只让学生在前向里学会带量化误差输出。</li>
+<li><strong>省出的显存先算 KV 缓存账。</strong> 1.8 GiB 在单卡上换来 44%–70% 的 KV 缓存扩容；并发与长上下文负载下，缓存容量先于算力成为瓶颈。</li>
+<li><strong>看排队拐点，不要只看单请求速度。</strong> 单请求 150–165 tok/s 时两模型无区别，差距只在并发超过 4–8 个请求、KV 缓存耗尽之后出现；验收低精度部署要测并发曲线与首 token 时间分布，不只测峰值吞吐。</li>
+<li><strong>长上下文场景先算“能不能跑”。</strong> 47,360 token 的缓存装不下 50,700 token 的会话时，结果是直接失败而不是变慢；容量评估要按最长会话算，不是按平均算。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
