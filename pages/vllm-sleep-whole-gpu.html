@@ -41,13 +41,13 @@
 <li>标签：vLLM、Sleep、CUDA checkpoint、RL 训练、共置、显存、DeepSeek-V4.1-Flash、DP4EP4、Qwen3-8B、H100、NUMA</li>
 </ul>
 <h2>一句话要点</h2>
-<p>共置 RL 里，vLLM 在两次 rollout 之间睡眠、把 GPU 让给训练器：两处 vLLM 修复先释放 3,779 MiB，level-1 睡眠再把权重与 KV 缓存搬到主机，卡上只剩 4,887 MiB 的 CUDA 上下文、图可执行文件与驱动状态；接着 CUDA 进程 checkpoint 把这 4,887 MiB 也搬到主机、原址 restore，最后清掉 UVM 的 128 MiB 残留——DeepSeek-V4.1-Flash DP4EP4 每张卡从 16,730 MiB 睡到只剩 3 MiB，第一个周期之后睡眠 3 至 6 秒、唤醒 4 至 7 秒，精度不变。</p>
+<p>共置 RL 里，vLLM 在两次 rollout 之间睡眠、把 GPU 让给训练器：两处 vLLM 修复先释放 3,779 MiB，level-1 睡眠之后卡上剩 12,951 MiB（NCCL 通信缓冲 1,150 MiB、CUDA 图池 6,914 MiB、CUDA 上下文与驱动状态 4,887 MiB）；第一步释放前两项，卡上剩 4,887 MiB；接着 CUDA 进程 checkpoint 把这 4,887 MiB 也搬到主机、原址 restore，最后清掉 UVM 的 128 MiB 残留——DeepSeek-V4.1-Flash DP4EP4 每张卡从 16,730 MiB 睡到只剩 3 MiB，第一个周期之后睡眠 3 至 6 秒、唤醒 4 至 7 秒，精度不变。</p>
 <h2>为什么值得读</h2>
 <p>这是 vLLM Sleep 从“睡一半”到“整张卡都让出来”的完整实现记录，机制与数字都给全了：睡眠时卡上到底还剩哪几项、每一项怎么搬、搬不走的那一项为什么只能靠进程 checkpoint、以及 checkpoint 本身的两个硬限制（驱动组合白名单、Restore 秒级时限）。三步的每一步都有前后对比数字，睡眠与唤醒的耗时拆到了秒级，连 NUMA 绑核、首次唤醒变慢、驱动版本组合这些落地细节都写了。适合正在做 RL 训练推理共置、或在推理服务里调显存与切换开销的人：Sleep 的三步是一个可以直接照着搭的配方，限制一节则说明它在什么硬件与驱动上跑不起来。</p>
 <h2>核心结论</h2>
 <ul>
 <li><strong>共置 RL 里，睡眠压得越干净，训练器拿到的就越多。</strong> vLLM 在两次 rollout 之间睡眠，把 GPU 让给训练器；睡眠时 vLLM 留在卡上的每一点显存，都是训练器拿不到的显存。DeepSeek-V4.1-Flash DP4EP4、一台 GB300 节点、驱动 610 的配置上，最忙那张卡在 level-1 睡眠时占 16,730 MiB，新版 Sleep 把它压到 3 MiB；第一个周期之后睡眠 3 至 6 秒、唤醒 4 至 7 秒，精度不变。</li>
-<li><strong>第一步：两处 vLLM 修复 + level-1 睡眠，卡上剩 4,887 MiB。</strong> 两处修复先释放 3,779 MiB，其中 3,410 MiB 是只坐在 GPU0 上的 CUDA 上下文（API 服务器不再创建 CUDA 上下文，主机权重备份改用 <code>cudaHostAlloc</code> 分配并锁定）。level-1 睡眠本来就会丢掉 workspace、把运行时状态搬到主机；剩下的 12,951 MiB 里，权重 1,150 MiB 与 KV 缓存 6,914 MiB 搬到主机，最后只剩 4,887 MiB 的 CUDA 上下文、图可执行文件与驱动状态。</li>
+<li><strong>第一步：两处 vLLM 修复 + level-1 睡眠，卡上剩 4,887 MiB。</strong> 两处修复先释放 3,779 MiB，其中 3,410 MiB 是只坐在 GPU0 上的 CUDA 上下文（API 服务器不再创建 CUDA 上下文，主机权重备份改用 <code>cudaHostAlloc</code> 分配并锁定）。level-1 睡眠本来就会把权重留在主机内存、丢掉 KV 缓存、丢掉 workspace、把运行时状态搬到主机；剩下的 12,951 MiB 分三项：NCCL 通信缓冲 1,150 MiB、CUDA 图池 6,914 MiB、CUDA 上下文、图可执行文件与驱动状态 4,887 MiB。第一步释放前两项，卡上剩 4,887 MiB 的 CUDA 上下文、图可执行文件与驱动状态。</li>
 <li><strong>第二步：CUDA 进程 checkpoint，卡上只剩 3 MiB。</strong> CUDA 驱动可以给进程做 checkpoint：把进程剩余的 GPU 显存拷到主机内存，之后再放回相同的地址，捕获好的图继续工作。vLLM 的 <code>CUDACheckpointExecutor</code> 在一次普通的 level-1 睡眠之后，对每个 worker 做这件事。这之后每张卡在 <code>nvidia-smi</code> 里只剩 3 MiB（实测 2.5 MiB），是 UVM 为这张卡保留的状态；很多卡还多出约 128 MiB（第一批运行里 28 张卡中有 24 张），第三步把它清掉。</li>
 <li><strong>checkpoint 装不下链接。</strong> checkpoint 装不下任何指向另一个进程、另一张 GPU 或网卡的东西，比如从另一张 GPU 导入的内存，或注册到网卡的缓冲。合入的执行器靠关掉 custom all-reduce、NVLS 与对称内存来避开它们；团队保留了 custom all-reduce 与 NVLS：在 checkpoint 之前释放链接、保留它们的地址，restore 之后再重建。跨节点 NCCL 对称内存仍须关闭。</li>
 <li><strong>第三步：三处改动清掉 128 MiB 残留。</strong> 多出的 128 MiB 属于 NVIDIA 的 UVM 驱动，在 GPU 反复读取同一块 pageable 主机内存时出现。Pinned staging 让有残留的卡从 28 张里的 24 张降到 40 张里的 6 张；worker 上的 NUMA 内存策略在主机内存压力小的两台节点上清掉了剩下的部分；驱动设置 <code>uvm_disable_sam_migration=1</code> 在两台节点上 33 次睡眠、132 个 GPU 采样全部 3 MiB。</li>
@@ -58,9 +58,9 @@
 <h3>一、共置 RL 里，推理引擎为什么要睡觉</h3>
 <p>强化学习训练里，策略模型既要训练又要推理：训练步更新权重，rollout 步用更新后的权重采样新数据。vLLM 的 Sleep 让推理引擎在两次 rollout 之间睡眠，把 GPU 让给训练器，醒来再恢复。睡眠时 vLLM 留在卡上的每一点显存，都是训练器拿不到的显存，所以睡眠压得越干净，训练器拿到的就越多。博客的配置是 DeepSeek-V4.1-Flash DP4EP4、一台 GB300 节点、驱动 610：最忙那张卡在 level-1 睡眠时占 16,730 MiB（level-1 把权重留在主机内存、丢掉 KV 缓存），新版 Sleep 把它压到 3 MiB；第一个周期之后睡眠 3 至 6 秒、唤醒 4 至 7 秒，精度不变。</p>
 <h3>二、睡眠时卡上还剩什么：图 2 逐个过一遍</h3>
-<p>level-1 睡眠之后，卡上还剩 12,951 MiB，分三项：权重 1,150 MiB、KV 缓存 6,914 MiB，以及 CUDA 上下文、图可执行文件与驱动状态 4,887 MiB。两处 vLLM 修复先在最忙的卡上释放 3,779 MiB，其中 3,410 MiB 是只坐在 GPU0 上的 CUDA 上下文：API 服务器不再创建 CUDA 上下文，主机权重备份改用 <code>cudaHostAlloc</code> 分配并锁定。level-1 睡眠本来就会丢掉 workspace、把运行时状态搬到主机。图 1 的阶梯就是这条线：从每夜构建的 16,730 MiB 起步，第一步经 12,951 MiB 与 11,801 MiB 降到 4,887 MiB，第二步 checkpoint 到 3 MiB（部分卡 125 至 129 MiB），第三步清掉残留后每张卡 3 MiB。</p>
+<p>level-1 睡眠之后，卡上还剩 12,951 MiB，分三项：NCCL 通信缓冲 1,150 MiB、CUDA 图池 6,914 MiB，以及 CUDA 上下文、图可执行文件与驱动状态 4,887 MiB。两处 vLLM 修复先在最忙的卡上释放 3,779 MiB，其中 3,410 MiB 是只坐在 GPU0 上的 CUDA 上下文：API 服务器不再创建 CUDA 上下文，主机权重备份改用 <code>cudaHostAlloc</code> 分配并锁定。level-1 睡眠本来就会把权重留在主机内存、丢掉 KV 缓存、丢掉 workspace、把运行时状态搬到主机。图 1 的阶梯就是这条线：从每夜构建的 16,730 MiB 起步，第一步经 12,951 MiB 与 11,801 MiB 降到 4,887 MiB，第二步 checkpoint 到 3 MiB（部分卡 125 至 129 MiB），第三步清掉残留后每张卡 3 MiB。</p>
 <h3>三、第一步：释放 vLLM 自己占的部分</h3>
-<p>第一步把三件事一起搬到主机：权重、KV 缓存，以及两处修复释放的 CUDA 上下文。权重继续备份在主机上。搬完之后卡上从 16,730 MiB 降到 4,887 MiB。剩下的 4,887 MiB 是 CUDA 上下文、图可执行文件与驱动状态——普通的显存释放够不着它们，只有 checkpoint 或重启才能释放。level 2 还会把权重也丢掉，训练器要在每次唤醒时把权重送回来。</p>
+<p>第一步把两项 vLLM 自己占的东西搬走：NCCL 通信缓冲 1,150 MiB 与 CUDA 图池 6,914 MiB。权重继续备份在主机上。搬完之后卡上从 16,730 MiB 降到 4,887 MiB。剩下的 4,887 MiB 是 CUDA 上下文、图可执行文件与驱动状态——普通的显存释放够不着它们，只有 checkpoint 或重启才能释放。level 2 还会把权重也丢掉，训练器要在每次唤醒时把权重送回来。</p>
 <h3>四、第二步：给每个 worker 做 checkpoint</h3>
 <p>第二步的办法是 CUDA 进程 checkpoint：把进程剩余的 GPU 显存拷到主机内存，之后再放回相同的地址，捕获好的图继续工作。vLLM 的 <code>CUDACheckpointExecutor</code> 在一次普通的 level-1 睡眠之后，对每个 worker 做这件事。有一个前提：checkpoint 装不下任何指向另一个进程、另一张 GPU 或网卡的东西，比如从另一张 GPU 导入的内存，或注册到网卡的缓冲，团队把这些叫链接。合入的执行器靠关掉 custom all-reduce、NVLS 与对称内存来避开它们；团队保留了 custom all-reduce 与 NVLS：在 checkpoint 之前释放链接、保留它们的地址，restore 之后再重建（图 3）。跨节点 NCCL 对称内存仍须关闭。这之后，每张卡在 <code>nvidia-smi</code> 里只剩 3 MiB，而且没有任何进程拥有它：这 3 MiB（实测 2.5 MiB）是 UVM 为这张卡保留的状态，只要主机上有任何进程初始化过 CUDA，它就在这里；空闲的卡读数是 0。很多卡还多出约 128 MiB（第一批运行里 28 张卡中有 24 张），第三步把它清掉。</p>
 <h3>五、第三步：清掉 128 MiB 残留</h3>
@@ -82,7 +82,7 @@
 <h2>可复用的点</h2>
 <ul>
 <li><strong>睡眠三步配方。</strong> 两处 vLLM 修复释放自有占用 → level-1 睡眠把权重与 KV 缓存搬到主机 → CUDA 进程 checkpoint 搬运行时 → 三处改动清 UVM 残留；每一步都有前后对比数字可抄。</li>
-<li><strong>残留显存的三分法。</strong> 睡眠不干净时，按“权重 / KV 缓存 / CUDA 上下文、图可执行文件与驱动状态”三分定位，再看 UVM 残留，比笼统地说“还有显存”更容易下手。</li>
+<li><strong>残留显存的三分法。</strong> 睡眠不干净时，按“NCCL 通信缓冲 / CUDA 图池 / CUDA 上下文、图可执行文件与驱动状态”三分定位，再看 UVM 残留，比笼统地说“还有显存”更容易下手。</li>
 <li><strong>进程 checkpoint 的适用边界。</strong> 运行时状态搬不走时，进程 checkpoint 是最后的办法；但要先核对驱动组合白名单与 Restore 时限，并处理好指向其他进程、GPU 与网卡的链接（释放链接、保留地址，restore 后重建）。</li>
 <li><strong>NUMA 绑核影响睡眠与唤醒耗时。</strong> 睡眠与唤醒的耗时拆解里，NUMA 策略是一项可调参数；但严格绑定会让首次唤醒更慢，柔和绑定在首次唤醒上反而更好。</li>
 <li><strong>首次唤醒慢的根因链。</strong> 数百 GB 主机内存分配 → reclaim 老化已注册内存 → Restore 逐页重访并刷新 TLB/SMMU；解法是启动时锁定 worker 内存、或让 swap 满、或用柔和绑定。</li>
