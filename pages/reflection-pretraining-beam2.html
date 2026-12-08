@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Reflection Beam 2预训练：839B参数MoE，30.7T token，算力效率提升2倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Reflection Beam 2预训练：839B参数MoE，30.7T token，算力效率提升2倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://reflection.ai/blog/pretraining-beam2">https://reflection.ai/blog/pretraining-beam2</a></div>
+<h1>Reflection Beam 2预训练：839B参数MoE，30.7T token，算力效率提升2倍（4⭐，No.203）</h1>
+<ul>
+<li>原文：Pretraining Beam 2，Reflection 官方博客</li>
+<li>原文链接：https://reflection.ai/blog/pretraining-beam2</li>
+<li>收藏日期：2026-12-08</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Beam 2 是 839B 参数（每 token 激活 39B）的稀疏 MoE，在 30.7T token 上预训练，留出困惑度超过所有参与评测的开源基座模型、相对 Beam Base 算力效率提升 2.03 倍；四流范数钉住残差、MuonH、精确分位数均衡、GLAD-MTP 与依赖感知代码数据合在一起带来这 2 倍效率，智能体系统监控把训练 goodput 推到 92.4%、零回滚——而这篇同时坦承，验证集的来源、去重与格式选择本身就能改写模型排名。</p>
+<h2>为什么值得读</h2>
+<p>这是 Reflection 迄今最强基座模型的完整配方公开，模型、配方、评估方法学三部分一次讲清：839B 参数 MoE 在 30.7T token 上预训练，相对 Beam Base 算力效率提升 2.03 倍，留出评估超过所有开源基座模型。配方部分每项都有可算的收益锚点——四流残差在缩放阶梯上带来 20% 至 25% 的算力效率提升，MuonH 把损失尖峰从 63 次降到 0 次，分位数均衡把早期峰值专家负载降低约 5 倍，GLAD-MTP 让 RL rollout 生成提速 30% 至 50%。</p>
+<p>这篇的价值不只在模型本身。前半篇是一次罕见的评估方法学坦白：验证集的来源、去重与格式三个选择如何改写模型排名。缩放律外推在 360.9 倍算力跨度上把最终损失预测到约 1% 误差以内；但模糊去重之后仍有残留污染，让最终模型损失在三个领域全部低于幂律预测；同一种代码换种写法，Beam 2 Base 与 Amazon Ergo 的排名就互换。对做大规模预训练配方、评估方法学与训练基础设施的人，这篇既是配方清单，也是一份评估避坑指南。</p>
+<h2>核心结论</h2>
+<ul>
+<li>模型规模：Beam 2 是稀疏 MoE，总参数 839B、每 token 激活 39B（Beam 为 501B 与 23B），60 层、局部注意力与全局注意力交错、每层 MoE 每 token 激活 256 个专家中的 8 个，在 32K 上下文长度上预训练 30.7T token（Beam 为 23.8T），语料是代码、网页数据与 STEM 教育材料的多样化高质量精选 token。</li>
+<li>评估口径：基座模型验证损失单位比特/字节（bpb），在三个留出数据集上报告——私有代码（五个私有仓库的原始文件）、最新论文（2026 年 11 月 1 日之后的 arXiv 论文摘录）、最新网页（2026 年 10 月 14 日之后的文章、博客与新闻），三者等权平均得到总体。对没有公开基座检查点的模型（Kimi K3.1 Pro、Inkling 2 Small、Amazon Ergo）先在小规模预训练格式文档集上微调再打分，即学界所说的“基座恢复”。</li>
+<li>跨实验室对齐：所有基座模型还在同一张 OpenAI 内部 monorepo 困惑度图上比较，采用 Elie Bakouch 首创的仿射留出困惑度转换，把 OpenAI 内部 monorepo 困惑度映射到其他实验室，以 MAI 留出代码库与两个开源模型（DeepSeek V4 Pro Base 与 Kimi K3）为锚点。没有同一代码库做评估时，该方法只是近似测量，精确分数会有出入，但趋势与斜率可比。</li>
+<li>缩放外推：用验证集拟合的幂律，基于更小的缩放阶梯层级（T1–T3），预测总体损失 0.3784 bpb，Beam 2 Base 实测 0.3823 bpb，相对误差约 1%，外推的训练算力跨度为 360.9 倍。</li>
+<li>污染：即使做了模糊去重（以 13 个词元组成的 shingle 的 distinct 集合包含度 30% 为阈值、整篇删除文档），最终模型损失在三个领域仍全部远低于幂律预测，表观算力效率倍数分别为源代码文件 3.41 倍、英文网页 10.77 倍、英文维基百科 18.17 倍，表明残留污染物存在有害记忆。这一模式与“更大的模型不成比例地受益于数据重叠”一致，尽管实验没有孤立出该机制。模糊去重从训练集中删掉超过 500 万篇文档。</li>
+<li>格式偏差：私有代码的三种表示（原始单文件、以专用分隔符加仓库名与文件路径前缀的文件、含相邻文件的仓库打包）既改变绝对困惑度，也改变模型间的相对表现，包括个别点位排名：Beam 2 Base 在格式化设置中领先，Amazon Ergo 在原始文件上领先。主私有代码评估保留原始单文件，避免附加仓库元数据与跨文件上下文；表示偏差在所有验证集领域都会出现。</li>
+<li>四流残差：深层 Transformer 中残差流是跨层通信的瓶颈，子层输出累积会让激活随之增长。Beam 2 维持四条残差流，每条按 token 钉住 L2 范数（受 nGPT 启发的 mHC 的 L2 适配）；注意力层与 MoE 层读取四条流的学习组合，再以 FP32 旋转写回，让模型在保持激活范数按构造有界的同时获得更丰富的跨层表达能力。该方法在缩放阶梯上带来 20% 至 25% 的算力效率提升，额外参数不到 0.1%。Beam 的单条残差流随层数从约 2 增长到约 200，Beam 2 的四条流在全部 60 层、整个训练过程中保持单位范数。</li>
+<li>SiTU-GLU：每个 MLP 中 SwiGLU 换成 SiTU-GLU，以缩放 tanh 平滑地软封顶门控与上投影，约束进入每个下投影的激活，消除 SwiGLU 无界乘积可能产生的极端离群值，让 Beam 2 在为 RL 与推理服务做低精度量化时干净得多。</li>
+<li>MuonH：Beam 的 AdamC 优化器换成 MuonH，结合 Muon 的正交化矩阵更新与 Hyperball 范数约束，对每个二维权重矩阵（含路由器）在钉住的范数下优化，输入嵌入与输出头用 Adam 并钉住行范数；激活梯度裁剪阈值按模型规模与过训练比拟合的缩放律设定。在 5.6B 缩放阶梯对比上，MuonH 把损失尖峰与梯度范数尖峰从 63 次与 25 次分别降到 0 次与 1 次。这些配方改进合在一起，让 Beam 2 的全局批量从 Beam 的 50M token 提升到 134M token。</li>
+<li>分位数均衡：与 Beam 一样用无辅助损失负载均衡加序列级均衡损失；与 Beam 不同，用分位数均衡代替固定步长偏置更新——固定步长更新在训练早期路由快速变化时可能滞后，分位数均衡把每个专家的偏置直接设为能让上一批 token 在专家间完美均衡的值。在数千块 GPU 上精确计算分位数，改用四轮 256 分箱分布式基数直方图，通信代价不变；这把早期峰值专家负载降低约 5 倍，并在训练开始 100 步内稳定专家负载。最忙专家的负载紧紧钉在均匀值的约 1.1 倍附近，覆盖全部 57 个 MoE 层，而 Beam 部分层的最忙专家达到均匀值的 1.5 至 2 倍。</li>
+<li>代码与多语言数据：新增约 4T 独立 token（Beam Base 为 13.7T 独立 token），尽管训练时长更长，语料加权重复反而降低。依赖感知代码数据：按依赖图把同一项目的相关代码文件排在一起训练，把开发者的 pull request 与带注释的编辑整合进训练混合数据；在模仿软件开发任务的内部基座模型初步评估上，Beam 2 Base 全面超过 Beam。多语言方面重平衡语言分布、改进质量分类器、每种语言组只保留最高质量文档并维持主题分布，扩展多语言 STEM 覆盖；在多语言留出验证集上，Beam 2 Base 在几乎所有主要语言上显著超过 Beam Base，算力效率提升最高达 140%。</li>
+<li>GLAD-MTP：为加速推理与 RL rollout，开发新的多 token 预测头，与基座模型一起训练，提前草拟多个 token 供投机解码使用，即 Grounded re-entry with Latent carry and Anchored attention for multi-token Drafting（接地重入、隐态携带与锚定注意力的多 token 草稿）。标准 MTP 头（如 DeepSeek-V3 的）在单个隐向量上操作、按顺序链式展开草稿步，单个共享层展开到超过训练深度的步数后草稿质量会下降；GLAD-MTP 原生工作在四流残差上，把三种机制合进一个复用层：每一步都从主模型最终流的新鲜副本重启（接地重入），从第二步起通过学习投影把上一步草稿的输出状态折进来（隐态携带），并对第一步固定的键与值做注意力（锚定注意力）。在两个深度上训练（第一步用交叉熵，加对主模型分布的端到端总变差损失），第二步与第三步及之后的步数具有完全相同的输入结构，让草稿在更远的步数上保持高度一致，在数百步上接受率几乎不降的同时，把 RL rollout 生成提速 30% 至 50%。</li>
+<li>goodput：Beam 2 在 NVIDIA GB300 集群上预训练，总体 goodput 从 76.9% 提升到 92.4%，即几乎全部挂钟时间都花在保留进最终模型的训练步上。MuonH 的 134M token 批量、主机端调优（CUDA 图与关闭透明大页）与定制 Blackwell 内核（扩展 Mixture-of-Kittens，融合 SiTU-GLU 并收紧通信重叠，外加四流残差更新与 MTP 损失的融合内核）推高单步吞吐；但达到 92.4% 主要靠削减恢复时间与回滚：收紧 NCCL 超时、加快 Kubernetes gang 启动、预编译镜像导入、单读广播检查点恢复，把训练器初始化缩短 40%，中位恢复时间从 9.5 分钟降到 6.3 分钟；还以确定性模式做端到端训练，支持在线激活重算指纹与可疑尖峰或 NaN 时的自动重放，把硬件故障与真实训练动态区分开，把损失的进度从挂钟时间的 12.0% 降到 2.3%，最终零回滚（Beam 为 9 次）。</li>
+<li>智能体系统监控：自研可观测栈记录每个训练步上每 rank 的阶段时间线，单个慢 rank 立刻显形；轻量节点 sidecar 通过 Blackwell 的硬件事件系统采集 GPU 内核跟踪，定位拖住集合通信的掉队者，精确到单块过热降频的 GPU。在这套栈之上，部署基于 Mirror（开源智能体框架）的自主监控智能体，持续监视实时运行，在每次中断发生的当下展开调查，关联内核日志、功耗、链路状态与 rank 时间线。整个 Beam 2 训练中，该智能体自动诊断 195 次任务停止中的 160 次，识别出大多是硬件故障，让坏节点快速隔离、训练以最小停机恢复。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>Beam 2：839B 参数 MoE，30.7T token</h3>
+<ul>
+<li>规模：839B 总参数、每 token 激活 39B、60 层、256 选 8 的 MoE、32K 上下文、30.7T token；相对 Beam Base 算力效率提升 2.03 倍。</li>
+<li>评估口径：三个留出验证集（私有代码、2026-11-01 之后 arXiv 论文、2026-10-14 之后网页）等权平均，单位 bpb；无公开检查点的模型用“基座恢复”打分。</li>
+<li>跨实验室对齐用 Elie Bakouch 的仿射留出困惑度转换，锚点为 MAI 留出代码库与 DeepSeek V4 Pro Base、Kimi K3；无同一代码库时只是近似测量。</li>
+</ul>
+<h3>困惑度评估方法：三个选择能改写模型排名</h3>
+<ul>
+<li>缩放外推：T1–T3 拟合幂律预测 0.3784 bpb，实测 0.3823 bpb，误差约 1%，外推算力跨度 360.9 倍。</li>
+<li>污染：模糊去重（13 词元 shingle、包含度 30% 阈值、整篇删除）后损失仍全线低于幂律预测，表观效率倍数 3.41/10.77/18.17 倍；去重删掉超过 500 万篇文档。</li>
+<li>格式偏差：代码三种表示既改绝对困惑度也改相对排名，Beam 2 Base 在格式化设置中领先、Amazon Ergo 在原始文件上领先；主评估保留原始单文件。</li>
+</ul>
+<h3>Beam 2 的预训练配方</h3>
+<ul>
+<li>四流残差：每条按 token 钉住 L2 范数，FP32 旋转写回，激活范数按构造有界；缩放阶梯上 20% 至 25% 算力效率提升，额外参数不到 0.1%。</li>
+<li>SiTU-GLU 软封顶门控与上投影，消除无界乘积的极端离群值，低精度量化更干净。</li>
+<li>MuonH：正交化矩阵更新加 Hyperball 范数约束，损失尖峰 63 次降到 0 次，梯度范数尖峰 25 次降到 1 次，全局批量 50M 提升到 134M token。</li>
+<li>分位数均衡：偏置直接设为上一批完美均衡的值，四轮 256 分箱分布式基数直方图精确算分位数、通信代价不变；早期峰值专家负载降约 5 倍，100 步内稳定。</li>
+<li>代码与多语言数据：新增约 4T 独立 token，依赖图排布相关代码文件、PR 与带注释编辑进混合数据；多语言留出验证集上算力效率提升最高达 140%。</li>
+<li>GLAD-MTP：接地重入、隐态携带、锚定注意力合进一个复用层，第二步与之后步数输入结构完全相同；数百步接受率几乎不降，RL rollout 生成提速 30% 至 50%。</li>
+<li>92.4% goodput：中位恢复 9.5 分钟降到 6.3 分钟，损失进度占比 12.0% 降到 2.3%，零回滚；Mirror 智能体自动诊断 195 次任务停止中的 160 次。</li>
+</ul>
+<h3>下一步</h3>
+<ul>
+<li>Beam 2 的中期训练与后训练正在进行中。</li>
+<li>呼吁建立独立流程，在同一留出数据集上用同一污染控制长期测试所有模型，补充现有的端到端模型独立能力评估，促进关于 AI 进展速度与安全的沟通更严谨、更透明、更一致。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>评估方法学部分作者自承不完美：仿射留出困惑度转换在没有同一代码库时只是近似测量，精确分数会有出入；把经验用于近似对齐不同实验室的困惑度分数时，对细微的评估选择很敏感。</li>
+<li>污染实验没有孤立出“更大的模型不成比例地受益于数据重叠”的机制，只是观察到的模式与该解释一致。</li>
+<li>本篇只报告预训练困惑度留出评估，未展开下游任务表现；中期训练与后训练还在进行中，Beam 2 的最终能力面貌尚未完整呈现。</li>
+<li>配方收益数字多来自内部缩放阶梯对比（如 5.6B 阶梯上的 MuonH 尖峰数、20% 至 25% 的四流残差效率提升），与最终 839B 规模的对应关系未逐项拆分；GLAD-MTP 的 30% 至 50% 提速来自内部 RL rollout 场景，未给公开可复现基准。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>四流范数钉住残差：激活范数按构造有界，是深层 Transformer 跨层通信瓶颈的通用解法，额外参数不到 0.1%。</li>
+<li>分位数均衡：把专家偏置直接设为上一批完美均衡的值，比固定步长更新更快稳定；四轮 256 分箱分布式基数直方图精确算分位数、通信代价不变。</li>
+<li>GLAD-MTP 三机制：接地重入加隐态携带加锚定注意力，让 MTP 草稿在远步数上保持一致，是投机解码草稿头可直接借鉴的设计。</li>
+<li>评估三问：做跨模型比较前，先把验证集来源、去重、格式三项显式控制并报告；小阶梯拟合幂律可用于预测最终损失，本篇 360 倍外推误差约 1%。</li>
+<li>goodput 账本：恢复时间与回滚是 goodput 的大头——收紧 NCCL 超时、加快 gang 启动、预编译镜像导入、单读广播检查点恢复；确定性训练加激活重算指纹能把硬件故障与真实训练动态区分开。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
