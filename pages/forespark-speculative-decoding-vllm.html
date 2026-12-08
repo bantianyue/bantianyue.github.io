@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ForeSpark：投机解码起草与验证预算联合调度，起草耗时最高降 76% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>ForeSpark：投机解码起草与验证预算联合调度，起草耗时最高降 76%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://abrar-akhunji.vercel.app/blog/forespark-work-conserving-speculative-decoding-vllm/">https://abrar-akhunji.vercel.app/blog/forespark-work-conserving-speculative-decoding-vllm/</a></div>
+<h1>ForeSpark：投机解码起草与验证预算联合调度，起草耗时最高降 76%（4⭐，No.198）</h1>
+<ul>
+<li>原文：ForeSpark: Work-Conserving Speculative Decoding via Joint Draft and Verification Scheduling，Abrar Akhunji 个人博客</li>
+<li>原文链接：https://abrar-akhunji.vercel.app/blog/forespark-work-conserving-speculative-decoding-vllm/</li>
+<li>收藏日期：2026-12-08</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：ForeSpark、投机解码、并行起草、DFlash2、DSpark、vLLM、CUDA 图、Triton、Qwen3-14B、GLM-5.3</li>
+</ul>
+<h2>一句话要点</h2>
+<p>并行投机解码的税不在验证，而在起草：DSpark 每请求起草 15 个 token、平均只验 3.77 个，75% 的起草 token 从没送去验证；512 并发下起草独占步时间的 40%。ForeSpark 把预算分配挪到起草之前：Fore-D 头先预测每个请求在每种起草长度下的接受曲线，JointPlanner 取上凹包络、全局降序排一次边际收益，88 微秒定出每请求起草宽度 D 与验证预算 B，Triton 核按 Σ(d_i+1) 打包变长 batch；起草耗时降 67% 至 76%，解码吞吐比 DSpark 最高多 1.77 倍、比标准解码最高多 2.49 倍，输出与只跑目标模型完全一致。</p>
+<h2>为什么值得读</h2>
+<p>这篇把“投机解码省下的算力被起草吃回去”讲完整了：单流上并行起草几乎免费，高并发下验证转计算 bound，起草的 n(K+1) 行变成实打实的张量核开销，而自适应验证只守住了验证预算那一半。ForeSpark 的回答是改调度顺序——先算账再起草——而不是再加一层启发式：Fore-D 头用目标模型自己的隐藏状态预测接受曲线（1.48M 样本上 60% 的起草预测到 1 个 token 以内），JointPlanner 用一次全局排序把 K^n 的组合搜索压到 O(nK log(nK))，88 微秒、离穷举 oracle 不到 0.01%。三模型、两张基准表、SLO 达标率（100%/100%/95% 对 DSpark 的 17%/53%/7%）与推广实验（DSpark/MTP/EAGLE-3 上 +1.26 至 1.30 倍）互相印证，结尾的生产经验三条直接给了启用判据：batch 超过 32 个并发流、起草占步时间超过 15% 就该动手。博客是对 arXiv:2611.13442（Song 等，Meta，2026 年 11 月）的解读，公式与基准表数字完整，适合当作高并发投机解码的调度参考。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>75% 白算。</strong> Qwen3-14B 跑 ShareGPT-E2E（8×H100、负载 n=512）时，DSpark 平均每请求只验 3.77/15 个起草 token，另外 75% 从没送去目标模型验证；起草一项占到步时间的 40%。</li>
+<li><strong>自回归的长度控制搬不过来。</strong> 并行起草器一次跑定长块的前向，事后 logits 出来时 FLOPs 已经花了；接受 token 数在 80% 以上的步上都变、约 40% 的步上变 3 个以上，历史启发式失效；双向块里短块不是长块的前缀，DFlash2 实测 4% 至 38% 的长度 d 起草在至少一个 token 上不同于完整起草的前 d 个 token。</li>
+<li><strong>先算账再起草。</strong> Fore-D 头（低秩 MLP，r=256）读目标模型隐藏上下文与锚点 token 嵌，输出 K(K+1)/2 个条件接受 logits（K=15 时每请求 120 个标量）；JointPlanner 取上凹包络 F_i(d)、全局降序排边际收益，88 微秒定出 (D, B)；Triton 核按 Σ(d_i+1) 打包变长 batch，算力不再随 n(K+1) 走。</li>
+<li><strong>起草耗时降 67% 至 76%。</strong> Qwen3-14B（TP8）降 76%、GLM-5.3-Flash（8×B200、TP8+EP8、NVFP4 专家、FP8 KV）降 68%、GLM-5.3（8×B200、TP8+EP8）降 67%；起草器从 8,192 行拉回约 2,000 个打包行。</li>
+<li><strong>实测矩阵干净。</strong> ShareGPT-Decode 上比 DSpark 最高多 1.77 倍（Qwen3-14B）、比自回归解码最高多 2.49 倍（GLM-5.3-Flash）；ShareGPT-E2E 上比 DSpark 最高多 1.53 倍；温度 1.0 时 Qwen3-14B 的 E2E 优势从 1.53 倍扩到 1.76 倍；SLO 达标率 100%/100%/95% 对 DSpark 的 17%/53%/7%。</li>
+<li><strong>推广不依赖 DFlash2。</strong> WCS 只需要一张起草器延迟表与一个低秩 Fore-D 头：DSpark 上 +1.27 倍、MTP 上 +1.30 倍、EAGLE-3 上 +1.26 倍；已有训好的并行起草器 checkpoint 时，只训 Fore-D 头与起草后置信头，8 卡上 1 小时，离联合训练的交叉熵损失只差 0.011（0.522 对 0.511），不用做 55 小时 8-GPU 重训。</li>
+<li><strong>边界写在明处。</strong> 全局排序没有每请求下限，高熵请求可能被压到 d_i=0 个起草 token；Fore-D 的标定在 Alpaca 提示上离线拟合，换领域会偏保守；方向性起草器可用 ForeSpark-SC 单曲线捷径，标定时间降一个数量级。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>一、并行起草的税：高并发下 75% 的起草白算了</h3>
+<p>DFlash、DFlash2、DSpark 这类并行投机起草器，用一次双向并行前向代替 K 次串行起草 pass，改了单请求延迟的等式。单流（n=1）上，一次并行起草 K=15 个 token 几乎不花时间，平均接受长度 τ 超过 4 个 token。</p>
+<p>生产服务打破了这个假设。高并发下，验证从内存带宽 bound 转向计算 bound：每多验一个起草 token 都要吃张量核 FLOPs、拖慢同批全部请求。DSpark 与 AdaFlash 这类 goodput 感知系统引入自适应验证：起草完再给每个候选打分，把验证截到 batch 里排前面的 token。</p>
+<p>自适应验证只守住了半条流水线：验证预算 B 封住了，每个请求仍要付起草 n(K+1) 行的全部算力与内存成本。Qwen3-14B 跑 ShareGPT-E2E（8×H100、负载 n=512）时，DSpark 的自适应验证平均每请求只留 3.77/15 个起草 token，另外 75% 的起草 token 从没送去目标模型验证。单起草一项就占到步时间的 40%。</p>
+<h3>二、为什么自回归的长度控制在这里失效</h3>
+<p>把自回归起草器的动态长度控制器（SpecDec++、AdaSpec，或简单的历史启发式）搬过来，会在三个结构性原因上失效：</p>
+<ol>
+<li><strong>预先提交执行。</strong> 自回归起草器逐 token 看置信度、概率一掉就停。并行起草器一次跑定长块的前向；事后 logits 出来时，FLOPs 已经花了。</li>
+<li><strong>历史盲区与截断。</strong> 1.48M 个 Qwen3-14B 起草样本的实测轨迹里，接受 token 数在 80% 以上的步上都变，约 40% 的步上变 3 个以上。自适应验证截断验证前缀，删掉了截断点之外的真实接受长度，逼反馈控制器一路塌向零。</li>
+<li><strong>非前缀双向起草。</strong> 双向块里 mask 位置能看到全部位置。DFlash2 实测：4% 至 38% 的长度 d 起草在至少一个 token 上不同于完整起草的前 d 个 token。截断一个块不等于起草一个更短的块。</li>
+</ol>
+<h3>三、工作守恒投机：四步流水线</h3>
+<p>ForeSpark（arXiv:2611.13442，Song 等，Meta，2026 年 11 月）提出工作守恒投机（WCS），在 vLLM 0.30.0 上实现，约 4,000 行 Python 与 Triton。WCS 不把起草当沉没成本，而是把每请求起草宽度与 batch 验证配额当成每解码步联合选择的耦合调度变量。流水线每步跑四段：</p>
+<ol>
+<li><strong>上下文感知存活估计（Fore-D 头）。</strong> 低秩 MLP（r=256）把目标模型的隐藏上下文特征 c_i 与锚点 token 嵌 e_i 经 SiLU 投影融合。双向并行起草器输出 K(K+1)/2 个条件接受 logits（K=15 时每请求 120 个标量），覆盖每个候选起草宽度 d=1 到 K。</li>
+<li><strong>凹包络与全局排序规划。</strong> 每长度期望收益 R_i(d) 在双向注意力下可能非凹，调度器取上凹包络 F_i(d)（O(K) 时间），把全部 n 个请求的边际收益 g_{i,d} 汇进一次降序排序，在捕获的 CUDA 图延迟桶上选出 (D, B)，88 微秒。</li>
+<li><strong>零填充变长 Triton 执行。</strong> 定制 Triton 核（_query_prepare_kernel）把每个请求的锚点加分到的 d_i 个 mask token 打包成连续行、块对角注意力。算力严格随 Σ(d_i+1) 走、不随 n(K+1) 走，高 batch 下起草延迟降 67% 至 76%。</li>
+<li><strong>选择器条件化的起草后验证。</strong> DFlash2 的路径选择器解出候选 token 边之后，轻量线性置信头重新给已实现 token 打分。batch 里排前 B 的位置与 N 个非投机 token 一起进标准无损投机验证，保证零分布漂移。</li>
+</ol>
+<h3>四、Fore-D 头：起草前先预测接受曲线</h3>
+<p>验证步结束时，目标模型已经物化了两个稠密信号：融合多层隐藏上下文向量与锚点 token 嵌。因为起草前估计器卡在目标验证与起草器启动之间的关键路径上，ForeSpark 把两个向量压进一个低秩瓶颈（r=256）。</p>
+<p>双向起草器里，短块不是长块的严格前缀：z_i 是一张 K(K+1)/2 条件接受 logits 的下三角表（K=15 时每请求 120 个标量），行 z_i^{(d)} 建模恰好宽度 d 的起草。每位置 sigmoid 的累乘得到位置 j 的校准存活概率 S_{i,d,j}；a_{d,j}、b_{d,j} 是每条目的 logistic 尺度与偏置参数，在留出的 Alpaca 轨迹上离线拟合。前缀求和得到期望接受 token 收益。</p>
+<p>起草器用块内因果（方向性）注意力时，短起草是长起草的前缀，输出从 K(K+1)/2 坍缩到 K 个。1.48M 个 Qwen3-14B 起草样本上，Fore-D 头在 60% 的起草里把接受数预测到 1 个 token 以内（上一步历史只有 41%），平均绝对误差从 2.80 个 token 降到 1.82 个。</p>
+<h3>五、凹包络归约与全局排序调度</h3>
+<p>联合优化 D=(d_1,…,d_n) 与 B≤Σd_i，覆盖 K^n 种起草配置的组合空间。n=192 个请求时穷举在 CPU 上每步 8.2 毫秒，直接吃掉投机解码省下的延迟。ForeSpark 用一次全局排序把它压到 O(nK log(nK))。</p>
+<p>先定义每请求的全验证收益曲线 R_i(d)=Reward_i(d,d)。双向起草下，起草 6 个 token 可能回溯改善 1 至 4 号位置的隐藏状态，让 R_i(d) 局部非凹；只看边际收益的朴素贪心会提前卡住。JointPlanner 在 O(K) 时间内算上凹包络、抽边际存活分数。包络是凹的，边际收益严格递减；把全部请求的分数汇进一次降序排序，排序数组的任意 top-k 前缀对每个请求都是合法的连续前缀。</p>
+<p>给定非投机 token（每解码请求一个锚点加分块 prefill token）与画像过的 CUDA 图延迟表，规划器最大化期望 goodput。这里有意解耦：B 可以严格小于 Σd_i。起草便宜时（小 D 或 CUDA 图桶内 GPU 利用率低），ForeSpark 故意多起草一点，用很小的起草边际成本让起草后估计器先看已实现 token、弱分支在付目标验证 FLOPs 之前就扔掉。因为起草器与目标都在离散的捕获 CUDA 图 token 桶里跑，规划器每个 (draft_bucket, verify_bucket) 交点只评估一对候选。n=192 个请求、GLM-5.3-Flash 上，JointPlanner 88 微秒，离穷举 oracle 的 goodput 不到 0.01%。</p>
+<h3>六、屋顶线与步延迟算术：为什么联合定价重要</h3>
+<p>8×H100 SXM5 节点（每 GPU 96 GB HBM3、每 GPU 3.35 TB/s 聚合带宽）跑 Qwen3-14B BF16（TP8）：每验证步每 rank 读约 3.5 GB 目标权重；目标验证在约 1.1 毫秒内存带宽 bound，运算强度约 1 FLOP/byte。</p>
+<p>并发推到 n=512、K=15：整块起草器（5 层、5,120 隐藏维 transformer，1.93B 参数、TP8 下每 rank 约 480 MB）在 8,192 个 token 下，起草器 GEMM 的算术强度约 2×8,192 ≈ 16,384 ops/权重元素，越过 H100 FP16/BF16 张量核脊点（SXM5 上约 295 FLOPs/byte）深深进入计算 bound 区。每个没用的起草行直接烧张量核周期。</p>
+<p>把 batch 起草总量 D 剪到与验证预算匹配（桶里有空闲时针对性多起草），ForeSpark 把起草器拉回约 2,000 个打包行，起草步时间在 Qwen3-14B（TP8）上降 76%、GLM-5.3-Flash（8×B200、TP8+EP8、NVFP4 专家、FP8 KV）上降 68%、GLM-5.3（8×B200、TP8+EP8）上降 67%。</p>
+<h3>七、核协同设计：主机与 GPU 零同步分工</h3>
+<p>在 CUDA 图加速推理引擎里跑动态每请求调度器，有两个经典系统 hazard：主机-GPU 同步停顿与图池碎片。ForeSpark 的 forespark/fore_d/ 运行时两个都消掉。</p>
+<p><strong>主机规划器与 Triton 核零同步分工。</strong> 等 Fore-D logits 回到 CPU 再启动起草器，会把 PCIe D2H 拷贝延迟与 Python 调度开销暴露在关键路径上。ForeSpark 分工如下：</p>
+<ul>
+<li><strong>主机（forespark/fore_d/scheduler/planner.py）。</strong> 异步拷贝上一步的 Fore-D 包络增量，用一步过期曲线只选卡到捕获 CUDA 图桶尺寸的 batch 总量，新进请求第一步借 batch 平均曲线。</li>
+<li><strong>GPU Triton 核（forespark/fore_d/kernels/）。</strong> 当前步 Fore-D 头在 SRAM/HBM 里算完后，Triton 选择核一次遍历排 live 分数、恰好切出 d_i 个起草 token，把每请求 widths 与 row_start 偏移直接写进设备内存。</li>
+</ul>
+<p>过期分数只影响标量总量、live GPU 分数决定哪个请求拿到 token，主机延迟与 GPU 执行完全重叠。混合/稀疏 MLA 目标（GLM-5.3-Flash 与 GLM-5.3）的核启动前要主机侧请求长度，主机用上一步分数算完整切分；最终验证用标准投机采样，轻微过期不改变输出正确性。</p>
+<p><strong>连续打包与分片 Top-K 适配 CUDA 图。</strong> 上游 DFlash2 每请求铺 [n, 1+K] 行、绑在最长 prefill 块上的一个核里。ForeSpark 把 forespark/fore_d/kernels/packed_prep.py 里的准备拆成两个 Triton 核（_query_prepare_kernel：按每请求 widths 与 row_start 偏移打包锚点与 mask token，row_position = 0 为锚点、1..width 为 mask token，防止 DFlash2 的 2-tap 卷积越过请求边界）。</p>
+<p>selector.py 里两个实现细节让内存在 CUDA 图下有界：</p>
+<ol>
+<li><strong>分片词表 Top-K（sliced_top_k）。</strong> [S, d_h] 隐藏状态对 150K+ 词表 LM 头投影，在单个 CUDA 图池里会分配一个巨大的 [S, vocab] 张量。ForeSpark 把词表切成 LOGITS_BLOCK_BYTES = 256 MiB 的块，跨切片维护确定性 running top-k、跨 TP rank 做 all-gather，每个 tail CUDA 图复用同一个 256 MiB 工作区缓冲。</li>
+<li><strong>TP Rank-0 广播。</strong> TP8 各 rank 间浮点非结合性会让两个 GPU 选出略有不同的 (d_i, B) 分配、在 all-reduce 里挂住。ForeSpark 每步广播 rank 0 的分数、起草 token 与接受掩码（每请求最多 K(K+1)/2 = 120 个标量），全部 rank 跑同一套调度。</li>
+</ol>
+<h3>八、实测：解码吞吐最高多 1.77 倍，E2E 最高多 1.53 倍</h3>
+<p>评测在 vLLM 0.30.0（PyTorch 2.13、CUDA 13.0）上跑：Qwen3-14B（8×H100 96GB、BF16、TP8）、GLM-5.3-Flash（320B/18B 激活、8×B200 180GB、NVFP4 专家 + FP8 KV、TP8+EP8）、GLM-5.3（744B/40B 激活、8×B200 180GB、TP8+EP8）；20,000 轮多轮 ShareGPT 对话（K=15、每步最多 24,576 个 token）：</p>
+<table>
+<thead>
+<tr>
+<th>指标 / 负载</th>
+<th>Qwen3-14B（8×H100）</th>
+<th>GLM-5.3-Flash（8×B200）</th>
+<th>GLM-5.3（8×B200）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ShareGPT-Decode 对 DSpark</td>
+<td>1.77 倍吞吐</td>
+<td>1.40 倍吞吐</td>
+<td>1.34 倍吞吐</td>
+</tr>
+<tr>
+<td>ShareGPT-Decode 对自回归解码</td>
+<td>1.61 倍吞吐</td>
+<td>2.49 倍吞吐</td>
+<td>2.39 倍吞吐</td>
+</tr>
+<tr>
+<td>ShareGPT-E2E 对 DSpark</td>
+<td>1.53 倍吞吐</td>
+<td>1.21 倍吞吐</td>
+<td>1.18 倍吞吐</td>
+</tr>
+<tr>
+<td>ShareGPT-E2E 对最优基线</td>
+<td>1.34 倍吞吐</td>
+<td>1.21 倍吞吐</td>
+<td>1.18 倍吞吐</td>
+</tr>
+<tr>
+<td>SLO 容量对 DSpark（90% 目标）</td>
+<td>1.51 倍 req/s</td>
+<td>1.13 倍 req/s</td>
+<td>1.17 倍 req/s</td>
+</tr>
+<tr>
+<td>起草步时间降幅对 DSpark</td>
+<td>最大 batch 下 -76%</td>
+<td>最大 batch 下 -68%</td>
+<td>最大 batch 下 -67%</td>
+</tr>
+<tr>
+<td>数学与代码负载对 DSpark</td>
+<td>1.49 倍吞吐</td>
+<td>1.38 倍吞吐</td>
+<td>1.24 倍吞吐</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th>解码对 DSpark（倍）</th>
+<th>解码对自回归（倍）</th>
+<th>E2E 对 DSpark（倍）</th>
+<th>SLO 容量对 DSpark（倍）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Qwen3-14B（8×H100）</td>
+<td>1.77</td>
+<td>1.61</td>
+<td>1.53</td>
+<td>1.51</td>
+</tr>
+<tr>
+<td>GLM-5.3-Flash（8×B200）</td>
+<td>1.40</td>
+<td>2.49</td>
+<td>1.21</td>
+<td>1.13</td>
+</tr>
+<tr>
+<td>GLM-5.3（8×B200）</td>
+<td>1.34</td>
+<td>2.39</td>
+<td>1.18</td>
+<td>1.17</td>
+</tr>
+</tbody>
+</table>
+<p>开环泊松到达、刚好超过 DSpark 饱和点（33、23、16 req/s；TTFT SLO 1 秒；TPOT SLO 50/30/40 毫秒）时，ForeSpark 的 SLO 达标率 100%/100%/95%，DSpark 只有 17%/53%/7%。温度 1.0 采样、Qwen3-14B ShareGPT-E2E 上，接受率更低、白算起草的惩罚更大，ForeSpark 对 DSpark 的优势从 1.53 倍扩到 1.76 倍。</p>
+<h3>九、推广到 DFlash2 之外</h3>
+<p>工作守恒投机只需要一张起草器延迟表与一个挂在目标特征上的低秩 Fore-D 头。作者也在 DSpark（因果块内注意力重训）、GLM-5.3-Flash 原生 MTP 头与 EAGLE-3 上评估 WCS：ShareGPT-Decode、匹配用户交互性下，加 WCS 后吞吐在 DSpark 上 +1.27 倍、MTP 上 +1.30 倍、EAGLE-3 上 +1.26 倍。</p>
+<p>已经有训好的并行起草器 checkpoint 时，不用做完整的 55 小时 8-GPU 起草器重训：只在抽出的隐藏状态上训冻结的 Fore-D 头与起草后置信头，8 卡上 1 小时，离联合训练的交叉熵损失只差 0.011（0.522 对 0.511）。</p>
+<h3>十、生产经验三条</h3>
+<p>ForeSpark 解决了高并发并行投机里算力浪费的一半，但也暴露出两个具体的运营权衡，基础设施团队在多租户集群里启用之前必须管起来：</p>
+<ul>
+<li><strong>全局 goodput 对每请求公平。</strong> JointPlanner 在整个 batch 里排边际存活分数，没有每请求下限；高熵请求（创意小说、多语噪声输出）在样板代码请求占主导的 batch 里可能被压到 d_i=0 个起草 token。输出仍无损，但每请求 TPOT 方差拉大；卖每用户 TPOT SLA 的生产多租户池要在全局排序里加每请求起草下限或年龄加权优先级乘子。</li>
+<li><strong>标定漂移对负载漂移。</strong> Fore-D 的尺度/偏置标定与延迟表在 Alpaca 提示上离线拟合；领域一换（通用聊天服务器切到纯 SQL 或仓库索引负载），离线存活估计会偏保守，相对在线 oracle 留下吞吐在桌上。</li>
+<li><strong>方向性起草器的单曲线捷径。</strong> 服务机群跑方向性（块内因果）起草器或 DFlash2 主干、ForeSpark-SC 与完整三角曲线相当时，跳过标定 sweep（15 次强制长度 pass）、只拟合长度 K 曲线；标定时间降一个数量级，JointPlanner 调度路径仍在 88 微秒。</li>
+</ul>
+<p>生产推理机群的经验法则：batch 超过 32 个并发流之后，别再把并行投机起草当免费算力；起草器花在“自适应验证马上截掉的 token”上的步时间超过 15%，就把预算分配挪到起草 pass 之前、按验证 CUDA 图桶给每个起草 token 定价。</p>
+<h2>局限</h2>
+<ul>
+<li>博客是对 arXiv:2611.13442 的解读，不是论文本身；数字全部来自作者团队自己的 vLLM 0.30.0 实现与三台服务器节点实测，没有第三方复现。</li>
+<li>评测只覆盖 Qwen3-14B、GLM-5.3-Flash、GLM-5.3 三个模型与 ShareGPT 多轮对话负载；其他模型、其他采样温度（除 Qwen3-14B 的温度 1.0 一点外）、其他负载形态下的收益没有数据。</li>
+<li>Fore-D 头的标定与延迟表在 Alpaca 提示上离线拟合，领域漂移下会偏保守；在线重标定的成本与收益没有量化。</li>
+<li>博客正文里的公式以 LaTeX 形式嵌在页面里，文本抽取会丢公式内容；精读里的公式与基准表数字已按静态 HTML 源码逐项核对。问答区里的参数量数字（0.1% 至 0.2% 额外参数、1.17B/2.46B 起草器参数）只在页尾问答区出现，未进精读正文。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>预算分配挪到起草之前。</strong> 并行起草器一次跑定长块，事后打分省不回 FLOPs；先预测接受曲线、再定每请求起草宽度，是唯一不浪费的做法；batch 超过 32 个并发流、起草占步时间超过 15% 是动手阈值。</li>
+<li><strong>用一次全局排序压组合搜索。</strong> 联合优化 (D, B) 覆盖 K^n 种配置，穷举在 n=192 时每步 8.2 毫秒；上凹包络 + 全局降序排边际收益把它压到 O(nK log(nK))，88 微秒、离穷举 oracle 不到 0.01%。</li>
+<li><strong>短块不是长块的前缀时，别用前缀假设。</strong> 双向块里 4% 至 38% 的长度 d 起草在至少一个 token 上不同于完整起草的前 d 个 token；Fore-D 头用 K(K+1)/2 下三角表建模，方向性起草器才有单曲线捷径。</li>
+<li><strong>主机与 GPU 零同步分工。</strong> 主机用一步过期曲线只定 batch 总量、Triton 核用 live 分数切每请求宽度，主机延迟与 GPU 执行完全重叠；TP8 各 rank 间用 rank 0 广播（每请求最多 120 个标量）防 all-reduce 挂住。</li>
+<li><strong>已有 checkpoint 时只训两个头。</strong> 冻结 Fore-D 头与起草后置信头，在抽出的隐藏状态上训 1 小时（8 卡），离联合训练只差 0.011 交叉熵损失，不用做 55 小时 8-GPU 重训。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
