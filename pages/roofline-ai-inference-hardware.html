@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>屋顶线：AI推理硬件最爱的那张图，两个数算出一颗芯片的tokens/秒 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>屋顶线：AI推理硬件最爱的那张图，两个数算出一颗芯片的tokens/秒</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.chiplog.io/p/the-roofline-ai-inference-hardwares">https://www.chiplog.io/p/the-roofline-ai-inference-hardwares</a></div>
+<h1>屋顶线：AI推理硬件最爱的那张图，两个数算出一颗芯片的tokens/秒（4⭐，No.205）</h1>
+<ul>
+<li>原文：The Roofline - AI Inference Hardware's Favorite Chart, Explained，Subbu，ChipLog（2026-12-07 发表）</li>
+<li>原文链接：https://www.chiplog.io/p/the-roofline-ai-inference-hardwares</li>
+<li>收藏日期：2026-12-08</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化</li>
+</ul>
+<h2>一句话要点</h2>
+<p>屋顶线只用峰值算力与显存带宽两个数，就能算出一颗推理芯片的上限：Blackwell 的拐点是每字节 562.5 次运算，提示词重的负载落在右侧、算力说了算，解码重的负载落在左侧、带宽说了算；而批大小最终不是由拐点决定，而是由显存能装下多少用户的 KV 缓存决定。</p>
+<h2>为什么值得读</h2>
+<p>推理硬件的讨论里有一张图出现得最多：屋顶线。它不依赖任何实测，只用峰值算力与显存带宽两个公开数，就能回答一颗芯片每秒能出多少 token、一个负载是访存受限还是算力受限、还剩多少性能没用上。这篇把这张图的用法从头讲透——先算 Blackwell 的拐点 562.5，再拿 Llama 70B 的两个极端负载（8000 token 提示词、8000 token 解码）当场演示：一个算力受限、约 270 毫秒出答案，一个访存受限、约 113 token/秒，两个数都落在图上，一眼看清。</p>
+<p>这篇的价值不只在模型本身，还在它把模型一路用到真实决策上：批大小为什么到 281 个用户就封顶、100K 上下文下为什么单卡实际只能放 7 个用户、HBM 堆叠 4 层、8 层、12 层为什么 8 层是甜点——每一步都有算式和数字锚定，读完能直接拿去估自己的负载。</p>
+<p>适合读的人：做推理系统与推理硬件选型的人、写 GPU kernel 与推理框架性能优化的人，以及想快速判断一个模型在一颗芯片上是算力受限还是访存受限的人。</p>
+<h2>核心结论</h2>
+<ul>
+<li>屋顶线模型：推理时芯片只做两件事——把数字从显存里搬出来，再对它们做算术；搬数字的速度受显存带宽限制，乘加的速度受张量引擎的算力限制。横轴是算术强度（每字节运算次数），纵轴是性能；斜线部分受显存带宽限制，横线部分受算力限制，两线交点就是拐点。</li>
+<li>Blackwell 的拐点是 562.5：FP8 峰值算力 4.5 PFLOP/s，8 层 HBM3e 峰值带宽 8 TB/s，相除得到 562.5。意思是每从显存取 1 个字节，就要做 562 次乘加运算，张量引擎才能 100% 忙起来；每个字节都要被用上 562 次，否则芯片的一部分就闲着。</li>
+<li>拐点定边界：负载的算术强度低于 562，落在拐点左侧，是访存受限，4.5 PFLOP/s 的算力没用满，张量引擎有一部分时间在空等；高于 562，落在右侧，显存还有余量，算力是瓶颈。</li>
+<li>显存越快拐点越靠左：同一颗 10 PFLOP/s 的芯片，SRAM 带宽 150 TB/s、拐点 67，3D-DRAM 带宽 100 TB/s、拐点 100，HBM 带宽 20 TB/s（8 层 HBM4，像 Rubin 那样）、拐点 500。SRAM 的拐点比 HBM 低 7.5 倍——用 SRAM 时每读 1 个字节只要做 67 次运算就能让张量引擎保持忙碌，而 HBM 需要 500 次。</li>
+<li>示例 1，提示词重的负载：FP8 的 Llama 70B，每个权重占 1 个字节，每个 token 通过模型大约需要每个权重 2 次算术运算（一次乘、一次加），即约 140 GFLOP。喂 8000 token 的故事打分，8000 个 token 并行处理，70 GB 权重只需从显存取一次，总算力约 1.2 PFLOP，算术强度约 17000，远远落在拐点右侧，算力受限；Blackwell 每秒能做 4.5 PFLOP，答案约 270 毫秒后返回。</li>
+<li>示例 2，解码重的负载：提示词是“写一个 8000 token 的故事”，几乎所有工作都是解码，模型一次生成一个 token。每生成一个 token 都要把全部 70 GB 权重读一遍，再加上 KV 缓存——Llama 70B 的 KV 缓存大约每个 token 0.16 MB，整个故事写下来平均约 0.7 GB，每 token 总共读约 70.7 GB、做 150 GFLOP，算术强度约 2.1，远远落在拐点左侧，访存受限；速度由权重从显存取出的速度决定，约 113 token/秒，整个故事要约 71 秒。</li>
+<li>改进模型的三条路：模型设计者改不了底层硬件，但能改模型本身需要的算力和显存。量化——FP4 下每个权重只占 4 位而不是 8 位，70 GB 的模型变成 35 GB，算术强度翻倍；GQA（分组查询注意力）——经典多头注意力里每个注意力头都存自己的键和值，GQA 减小了 KV 缓存；推测解码——小草稿模型先猜出接下来几个 token，大模型一次验证，像一个小提示词阶段，草稿模型生成 5 个 token，大模型一次取权重就能验证完，算术强度同样提高。</li>
+<li>平衡批大小是 281 个用户：批处理让所有用户共用同一份权重，1 个用户意味着每字节 2 次运算，2 个用户是 4 次，100 个用户是 200 次，系统 token 速率随用户数不断上升；一直到 281 个用户，算术强度达到拐点 562，显存带宽与张量引擎同时跑满。再往上加用户，张量引擎已经到顶，总 token 速率不再上升，每多加一个用户只会让所有人都变慢。</li>
+<li>批大小最终由显存容量决定：KV 缓存不能在批内共享，每个用户都有自己独一份，而且随上下文的每个 token 不断变大。每个用户 100K token 上下文、每 token 0.16 MB，就是每人 16.4 GB KV 缓存；281 个用户需要 4.6 TB HBM，约等于 24 颗这种芯片的量，而一颗芯片只有 192 GB，扣掉 70 GB 权重后只够放 7 个用户。即使真有 4.6 TB，也不完全达到平衡，因为所有缓存每个 token 都要重读一遍，但容量是先撞上的那堵墙。</li>
+<li>HBM 堆叠高度之争，8 层是甜点：Blackwell 在三种堆叠高度下跑同一个 100K 上下文负载，带宽与算力不变，只改容量——4 层 96 GB 放 1 个用户、每秒 93 个 token、每 GB HBM 1.0 个 token；8 层 192 GB 放 7 个用户、每秒 303 个 token、每 GB HBM 1.6 个 token；12 层 288 GB 放 13 个用户、每秒 368 个 token、每 GB HBM 1.3 个 token。4 层太矮：放下模型权重后就没地方了，每秒 token 数不到 8 层芯片的三分之一，模型从一开始就得拆到多颗芯片上；12 层太高：HBM 多 50%，token 只多 21%，主要问题是成本。8 层既留够了做批处理的空间，每 GB HBM 的 token 数也是最高的。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>屋顶线曲线与硬件</h3>
+<ul>
+<li>屋顶线像一面旗子：近似，但足够快地弄清三件重要的事——一颗推理芯片能做到多少 token/秒、一个负载是访存受限还是算力受限、批大小与上下文长度如何改变局面。</li>
+<li>Blackwell 的拐点算式：ridge = FLOPS / bandwidth = (4.5 × 10^15) / (8 × 10^12) = 562.5 operations per byte。</li>
+<li>算术强度的专业说法是每字节运算次数；让芯片恰好达到平衡的那个算术强度叫作拐点。</li>
+<li>用屋顶线比较三种显存（同一颗 10 PFLOP/s 芯片）：SRAM 150 TB/s、拐点 67；3D-DRAM 100 TB/s、拐点 100；HBM 20 TB/s、拐点 500。显存越快，拐点越靠左，张量引擎保持忙碌需要的每字节运算越少。</li>
+</ul>
+<h3>屋顶线与大模型</h3>
+<ul>
+<li>模型也有自己的算术强度：给定硬件与负载，可以算出这个负载是算力受限还是访存受限。</li>
+<li>示例 1（提示词重）：8000 token 故事打分，总算力约 1.2 PFLOP，算术强度约 17000，算力受限，约 270 毫秒出答案。</li>
+<li>示例 2（解码重）：8000 token 故事续写，每 token 读约 70.7 GB、做 150 GFLOP，算术强度约 2.1，访存受限，约 113 token/秒，整个故事约 71 秒。</li>
+<li>两个例子在屋顶线上的位置汇总成一张图：负载的算术强度能快速判断限制因素是显存带宽还是算力。</li>
+<li>改进模型的三条路都是为了从现有带宽和 FLOPs 里榨出更多：量化（FP4 下 70 GB 模型变 35 GB，算术强度翻倍）、GQA（减小 KV 缓存）、推测解码（草稿模型猜 5 个 token，大模型一次验证，算术强度同样提高）。</li>
+</ul>
+<h3>批大小、上下文长度与 HBM 堆叠高度之争</h3>
+<ul>
+<li>批大小的影响：批内共用权重，用户数越多算术强度越高；281 个用户时算术强度达到拐点 562，叫作“平衡批大小”，显存带宽与张量引擎同时跑满。</li>
+<li>容量先撞墙：100K 上下文下每人 16.4 GB KV 缓存，281 个用户需要 4.6 TB HBM；单卡 192 GB 扣掉 70 GB 权重只够放 7 个用户，批大小实际由显存容量决定。</li>
+<li>短堆叠还是高堆叠：2026 年夏天业界为 HBM 堆叠要多高吵得很凶，有报道说 Rubin Ultra 的堆叠会比计划的矮，几个月后尘埃落定是 8 层。</li>
+<li>反对过矮的堆叠：HBM 带宽在任何高度都一样，但只有容量才能让你做批处理；4 层芯片放下权重后就没地方了，只能放 1 个用户，每秒 token 数不到 8 层芯片的三分之一。</li>
+<li>反对过高的堆叠：12 层的主要问题是成本，从 8 层升到 12 层，HBM 多 50%，token 只多 21%；8 层是甜点。</li>
+<li>适用范围提醒：这只是一个模型在一颗芯片上的结论，换更大的模型或机架级配置，数字会变。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>屋顶线本身是近似：只用峰值算力与峰值带宽两个数，忽略真实利用率、延迟、功耗、片间互连等因素，算出来的是上限而非实测性能。</li>
+<li>结论锚定单颗 Blackwell 与 Llama 70B FP8：堆叠高度的甜点结论基于“带宽与算力不变、只改容量”的假设，换更大的模型或机架级配置，数字会变（原文自己也提醒了这一点）。</li>
+<li>示例里的算式是近似值：提示词例子总算力约 1.2 PFLOP 是 8000 个 token 各 140 GFLOP 再加“一点注意力部分的开销”，注意力开销没有精确计入。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>拐点公式 ridge = FLOPS / bandwidth：拿到一颗芯片的峰值算力与带宽，相除即得拐点，负载算术强度低于拐点就是访存受限、高于拐点就是算力受限。</li>
+<li>解码速度速算法：访存受限时 token/秒 ≈ 显存带宽 / 每 token 要读的字节数（权重 + KV 缓存），不用跑实测就能估出上限。</li>
+<li>批大小先算容量账再算拐点账：每人 KV 缓存 = 上下文长度 × 每 token KV 大小，先看显存扣掉权重后能装几个人，再看拐点对应的平衡批大小，取小的那个才是实际批大小。</li>
+<li>堆叠高度甜点判断法：不用只看总 token 数，看每 GB HBM 的 token 数——8 层 1.6、12 层 1.3、4 层 1.0，每 GB 产出最高的那档就是甜点。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
