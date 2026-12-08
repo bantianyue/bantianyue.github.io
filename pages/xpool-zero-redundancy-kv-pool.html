@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>XPool：零冗余多层 KV 池，稀疏注意力长上下文解码批次翻 3.44 倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>XPool：零冗余多层 KV 池，稀疏注意力长上下文解码批次翻 3.44 倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://abrar-akhunji.vercel.app/blog/xpool-zero-redundancy-multi-tier-kv-pool-sparse-attention/">https://abrar-akhunji.vercel.app/blog/xpool-zero-redundancy-multi-tier-kv-pool-sparse-attention/</a></div>
+<h1>XPool：零冗余多层 KV 池，稀疏注意力长上下文解码批次翻 3.44 倍（4⭐，No.197）</h1>
+<ul>
+<li>原文：XPool: Zero-Redundancy Multi-Tier KV Pooling for Sparse-Attention LLM Serving，Abrar Akhunji 个人博客</li>
+<li>原文链接：https://abrar-akhunji.vercel.app/blog/xpool-zero-redundancy-multi-tier-kv-pool-sparse-attention/</li>
+<li>收藏日期：2026-12-08</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：XPool、稀疏注意力、KV 缓存、零冗余、GPU-as-Capacity、PCIe、CUDA 图、MoE、DeepSeek-V3.2、HY4、3P1D</li>
+</ul>
+<h2>一句话要点</h2>
+<p>原生稀疏注意力每步只读 2,048 个相关 token，算力省了，显存先满：下一步要哪 2,048 个没人知道，整段历史必须留在内存里。旧的卸载引擎把 GPU 当只读缓存，在主机内存里给 GPU 里的每个 token 留一份备份；现代 8 卡节点上可用 HBM 已达可用主机内存的 95.0%，备份等于浪费近半内存。XPool 把备份整个取消，每个 token 在稳态下只住一处（GPU HBM 或主机 DRAM），不同 KV 容量从 C 扩到 C+G（GPU-only 的 2.05 倍）；HY4 与 DeepSeek-V3.2 上活动解码批次翻 2.40 至 3.44 倍（平均 2.86 倍），输出吞吐比 GPU-only 的 vLLM 多 42.0% 至 62.6%（HY4 Code.Debug 上 25,776 对 15,853 tok/s）。</p>
+<h2>为什么值得读</h2>
+<p>这篇把一个“省算力反而卡显存”的反直觉瓶颈讲完整了：稀疏注意力把每步注意力读取量砍下来之后，瓶颈从 FLOPs 翻到内存容量，旧解法（GPU 当缓存）的备份拷贝在 G/C = 95.0% 的节点上直接吃掉近半容量。XPool 的回答不是再加一层缓存，而是改一条不变量——稳态下每个 token 只住一处——然后用三件套（图内 32 冷桶驱逐、PCIe 暂停门、分层隐藏）把随之而来的物理交换链藏起来，每件都有实测数字：驱逐比全排序快 3.38 至 3.95 倍，暂停门把 41-miss P99 从 67.39 微秒压到 38.82 微秒，侧流交换 170.8 微秒塞进 199.0 微秒 MoE 窗口。结尾的生产经验三条直接给了部署判据：稳态缺失率约 2% 是前提，50% 压力缺失下交换会重新暴露。博客是对 arXiv:2612.05921（腾讯与香港科技大学，2026 年 12 月）的解读，正文公式与基准表数字完整，适合当作稀疏注意力长上下文服务的容量规划参考。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>容量-算力缺口是稀疏解码的真瓶颈。</strong> DeepSeek 稀疏注意力（DSA）每步只读 2,048 个相关 token（不用扫 120,000 个），每请求算力下降，GPU 要更大批次才能饱和；但选中集每步都变，全部主 KV 历史必须留着。HY4（DP8、EP8、注意力 TP1、MTP = 0）四层纯算力前缀实测：算力随批次线性涨到 HBM 能装下的最大整模型批次，是内存容量、不是 FLOPs 封顶了吞吐。</li>
+<li><strong>GPU-as-Cache 在 G/C = 95.0% 的节点上失效。</strong> ECHO（OSDI '26）与 SGLang HiSparse 把主机 DRAM 当全部历史、GPU HBM 当热副本，每个 GPU 常驻条目都在主机里有一份重复拷贝。XPool 取消备份，不同 KV 容量从 C 扩到 C+G，是 GPU-only 的 2.05 倍。</li>
+<li><strong>零冗余换来两道堵点，交换链模型量化了代价。</strong> 槽位复用前必须先写回（writeback before recall）；Prefill 冷 token 与紧急驱逐共用同一条 GPU 到主机 PCIe 线。暴露的交换延迟 =（1−ρ）×（决策时间 + 写回字节量/D2H 带宽 + 回召字节量/H2D 带宽）；120k token 的 HY4 解码步上，双向交换链在侧流上占步时长的 28%，串行暴露会让步时间涨 28%、吞吐掉 22%。</li>
+<li><strong>解码工作线程四步，每步都有数字。</strong> Prefill 热度分流第一步命中率 93.69%；图内 32 冷桶驱逐比全排序快 3.38 至 3.95 倍；PCIe 暂停门 + 1 MiB 分块 + 双流拷贝，P99 最多降 1.74 倍；共享层 8-CTA 侧流交换藏进 MoE 窗口，计算层融合解析加速 1.132 至 1.361 倍。</li>
+<li><strong>稳态命中率爬到 98% 以上。</strong> 冷启动靠 prefill 热度分流（93.69%），稳态靠逻辑 access_epoch + 1 热类 + 32 冷桶：64 至 255 个输出 token 窗口命中率 98.09%，到 8,191 个生成 token 仍高于 98%，稳态缺失守在约 2%（约 41/2,048 个 token）。</li>
+<li><strong>实测矩阵干净。</strong> 批次翻 2.40 至 3.44 倍（平均 2.86 倍），吞吐 +42.0% 至 +62.6%；比 SGLang 快 1.83 至 3.37 倍，比 HiSparse 快 1.18 至 2.51 倍，比 ECHO 快 2.79 至 7.82 倍；步时间只涨 24.5%、并发翻 2.53 倍；SGLang + HiSparse 批次扩了一点、净吞吐只多 10.2%，ECHO 在全部四个测试负载上都输给 GPU-only 的 SGLang。</li>
+<li><strong>边界写在明处。</strong> 稳态缺失率约 2% 是全部重叠的前提；50% 压力缺失（每步 1,024 个条目）下双向 PCIe 交换超出 MoE 计算窗口、暴露在关键路径上；FP8 索引键必须常驻 HBM；PCIe D2H 仲裁是一等 PD 原语，没有 1 MiB 分块与暂停门会丢 14% 的集群解码吞吐。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>一、容量-算力缺口：算力省了，显存先满了</h3>
+<p>稠密注意力里，内存读取与算术都随序列长度线性涨，解码在不大不小的并发下就卡在内存带宽上。原生稀疏注意力把这个耦合打破了：DeepSeek 稀疏注意力（DSA）部署在 DeepSeek-V3.2、GLM-5.2/5.3、HY4 这类生产架构里，每个历史 token 保留一个压缩的多头潜在注意力（MLA）主 KV 向量，加一个紧凑的索引键；每步解码，轻量 FP8 闪电索引器给全部历史位置打分，主注意力只读选中的 KV 条目。单步注意力读取量大幅收缩，每请求的计算量随之下降。</p>
+<p>每步算得少了，GPU 要更大的活动解码批次才能让张量核与专家 GEMM 饱和。但选中集每步都在变：这步被忽略的条目，下一步可能重新进前 2,048。服务引擎必须把全部主 KV 历史留给每个活动请求，HBM 在批次涨到算力饱和之前就先满了。腾讯与香港科技大学的研究者（arXiv:2612.05921，2026 年 12 月）在 8 卡服务器节点上跑 HY4（DP8、EP8、注意力 TP1、MTP = 0），测了一个四层纯算力前缀的吞吐：GPU 算力随批次线性涨，一直涨到 HBM 能装下的最大整模型批次。是内存容量、不是 FLOPs，封顶了稀疏解码吞吐。</p>
+<h3>二、GPU 当缓存：每份 KV 存两份，近半内存白白浪费</h3>
+<p>主流稀疏卸载器 ECHO（OSDI '26）与 SGLang HiSparse（arXiv:2608.07009）用主机内存做后盾的多层 KV 缓存（GPU-as-Cache）：主机 DRAM 存全部 KV 历史，GPU HBM 只缓存一份热副本。记主机 DRAM 可用预算为 C，扣掉权重、持久索引键、元数据与运行时缓冲后、主 KV 负载可用的 GPU HBM 预算为 G。GPU-as-Cache 下，每个 GPU 常驻条目都在主机里有一份重复拷贝；GPU-as-Capacity 下，每个主 KV 条目在稳态下严格只住一层（C 或 G）。</p>
+<p>早年加速器是 80 GB 显存配 TB 级 CPU 内存，G 小，拿 G 去镜像主机不心疼。XPool 评测的 8 卡节点上，扣掉权重与索引状态后的可用 GPU HBM 达到可用主机 DRAM 的 95.0%。这个比例下，GPU-as-Cache 把服务器活动 KV 容量的近半扔掉，HBM 加内存也换不来容量扩展。XPool 的零冗余池把这部分收回来，达到 GPU-only 的 2.05 倍不同容量。</p>
+<h3>三、两道堵点与交换链模型</h3>
+<p>零冗余合池把被驱逐条目从静默的元数据失效，变成了实打实的 D2H 写回：GPU 槽位复用之前，必须先把里面的内容写回主机。活动解码批次越大，输出吞吐越高，前提是暴露的交换延迟相对基础步延迟接近零。XPool 把关键路径上的交换开销写成模型：暴露的交换延迟等于（1−ρ）乘以（决策时间 + 写回字节量/D2H 带宽 + 回召字节量/H2D 带宽）。决策时间覆盖缺失检测、牺牲者选择与物理 GPU 槽解析；ρ 是决策交换链与模型计算重叠的比例。</p>
+<p>在 120k token 的 HY4 解码步上，即使命中率高、图内管理全开，双向交换链在侧流上仍占解码步时长的 28%。串行暴露（ρ = 0）会让步时间涨 28%、吞吐掉 22%。要把 ρ 推上去，先缩短括号里的链，再谈重叠。两道堵点：</p>
+<ol>
+<li><strong>不能再直接覆盖 GPU 槽位。</strong> 把冷 token 从 CPU 内存接上来之前，必须先把被驱逐的 GPU token 写回 CPU 内存（writeback before recall）。</li>
+<li><strong>Prefill 工作线程挤同一条线。</strong> Prefill-解码解耦下，独立的 prefill 服务器经网络把大 prompt 流进解码服务器，冷 prompt token 经同一条 GPU 到主机 PCIe 线排到 CPU 内存，正好撞上紧急驱逐要用的线。</li>
+</ol>
+<h3>四、解码工作线程四步</h3>
+<p>XPool 的解码工作线程分四步，每步都为藏住交换链服务：</p>
+<ol>
+<li><strong>GPUDirect RDMA 与 Prefill 热度分流。</strong> 解耦的 prefill 工作线程经 GPUDirect RDMA 把 prompt KV 推入解码 GPU 的接收缓冲。用 prefill 时算出的注意力热度，热 token 直进 GPU KV 存储，prefill 冷 token 交给 PCIe 管理器异步排往主机 DRAM。第一步的 GPU 命中率就达到 93.69%。</li>
+<li><strong>图内按桶选牺牲者。</strong> 常驻映射、逻辑访问 epoch、1 个热类与 32 个冷桶全在 GPU HBM 里。捕获的 CUDA 图核从最老冷桶往新扫，把每次缺失（稳态下每步约 41/2,048 个 token）与一个牺牲 GPU 槽配对，比全排序快 3.38 至 3.95 倍，零 CPU 干预。</li>
+<li><strong>暂停门控、1 MiB 分块写回。</strong> 紧急双向交换开始前，Token 级 KV 管理器置起 PCIe 管理器的暂停门。后台 prompt 吸入在 1 MiB 块边界暂停（平均 11.12 微秒排空延迟），走双 CUDA 拷贝流，不阻塞进来的 RDMA，保住 63 GB/s 上行，交换 P99 最多降 1.74 倍。</li>
+<li><strong>MoE 窗口重叠与融合解析。</strong> 索引共享层上，8-CTA 侧流交换在上游 MoE 计算阶段跑（170.8 微秒交换塞进 199.0 微秒 MoE 窗口）。没有前瞻窗口的索引计算层上，把局部物理槽解析直接融进注意力核的寄存器与共享内存，解析加注意力最高快 1.361 倍。</li>
+</ol>
+<h3>五、冷启动热度分流与稳态命中率</h3>
+<p>XPool 利用 DSA 强烈的跨步时间局部性：连续步之间有持久的纵向 token 带，加上新生成位置附近的密集近因。分两个阶段兑现：</p>
+<ol>
+<li><strong>冷启动 prefill 热度分流。</strong> 请求从 prefill 工作线程进接收缓冲时，还没有任何解码访问历史。XPool 不把整个 prompt 倒进主机 DRAM，也不只留一段 naive 的前缀/后缀切片在 HBM 里，而是用 prefill 时算的注意力热度分流：热 token 直进 GPU KV 存储，冷 token 异步排往主机 KV 存储。HY4 上 120k 输入 token，初始 GPU 命中率 93.69%。</li>
+<li><strong>稳态按桶驱逐。</strong> 解码推进时，XPool 给每个 GPU 常驻条目记一个逻辑 access_epoch：最近用的进热类护住，老条目按年龄进冷桶。命中率在 64 至 255 个输出 token 的窗口爬到 98.09%，到 8,191 个生成 token 仍高于 98%。稳态缺失守在约 2%（约 41/2,048 个 token），写回与回召的量都跟着封顶。</li>
+</ol>
+<h3>六、图内 32 冷桶驱逐：比全排序快 3.38 至 3.95 倍</h3>
+<p>解码步里把全部 GPU 常驻条目排一遍，开销受不了，还会破坏 CUDA 图捕获要的静态形状。XPool 把全部逻辑到物理映射、访问 epoch 与桶结构直接放在 GPU HBM 里。冷桶按自上次访问以来的年龄分：32 个冷桶，每个跨 8 个逻辑访问 epoch，外加 1 个热类。缺失发生时，捕获的核从最老冷桶往新扫，凑够非受保护的冷牺牲者就停，按 D2H 写回先于槽位复用的顺序执行，传输完成后再释放源主机槽。</p>
+<p>HY4 第 6、38、76 层、43,071 个常驻条目上实测三档：稳态（约 2% 缺失、41 个条目）、突发（10% 缺失、205 个条目）、压力（50% 缺失、1,024 个条目）。桶式选择在 CUDA 图里比稳定全排序快 3.38 至 3.95 倍，代价是 64 步未来复用率在全部测试工况下最多掉 6.40 个百分点。</p>
+<h3>七、PCIe 管理器：暂停门、1 MiB 分块、双流拷贝</h3>
+<p>3P1D 解耦集群里，prefill 节点经每 GPU 的 GPUDirect RDMA 把 prompt 推入解码 GPU 的接收缓冲，prefill 冷 KV 经每 GPU 的 63 GB/s GPU 到主机 PCIe 上行排进主机 KV 存储。零冗余的牺牲者写回共用这条 D2H PCIe 上行。没有仲裁，后台冷 KV 吸入会饿死紧急的牺牲者写回，GPU 槽位复用拖过 MoE 计算窗口。XPool 用三条机制隔离延迟关键的写回，进来的网络 RDMA 不停：</p>
+<ul>
+<li><strong>写回优先暂停门。</strong> 进紧急交换窗口前，捕获的 CUDA 图置起一个设备可见的暂停门。PCIe 管理器每次提交吸入块前先查门：暂停新的本地 D2H 提交，让已在途的 DMA 拷贝跑完，GPUDirect RDMA 不受影响。</li>
+<li><strong>1 MiB 软件分块。</strong> CUDA DMA 拷贝中途不可抢占，块大小决定暂停置起后的排空延迟。64 KiB 到 4 MiB 扫一遍：4 MiB 块吸入带宽 51.81 GB/s、平均排空延迟 28.76 微秒；XPool 默认 1 MiB 块，吸入带宽 40.38 GB/s、平均排空延迟 11.12 微秒。</li>
+<li><strong>双流拷贝调度。</strong> 单流上查门与提交 1 MiB 块之间，拷贝引擎空转。两条 CUDA 拷贝流在共享上限下交替提交，一条流查状态时，另一条流正传 DMA。</li>
+</ul>
+<p>单卡争用实测（批次 32、上下文 4,096、1 MiB 块、8 个在途块）：不暂停时，并发吸入把交换 P99 抬高 1.60 至 1.73 倍；开暂停门后，P99 降 1.59 至 1.74 倍（41-miss P99 从 67.39 微秒降到 38.82 微秒），端到端 3P1D 解码吞吐 +14%。</p>
+<h3>八、分层隐藏：共享层进 MoE 窗口，计算层融进注意力核</h3>
+<p>交换链缩到比一层的计算窗口还短之后，XPool 按层是共享还是计算稀疏索引，用两种办法把隐藏比例推满。</p>
+<p><strong>索引共享层：MoE 窗口里的侧流交换。</strong> HY4 的 78 层里，21 层算索引、57 层共享索引；GLM-5.2/5.3 也复用更早计算层选出的 token 位置。共享层要的 token ID 在本层注意力开始前就已知，Token 级 KV 管理器把整条双向交换链（决策、D2H 写回、H2D 回召）排到上一层 MoE 阶段的侧流上。交换 CTA 开太多会占用专家 GEMM 要的 SM 与 HBM 带宽、把 MoE 窗口本身拉长；开太少又浪费 PCIe 带宽。XPool 默认把交换核封顶在 8 个 CTA。8 卡 W4A8 MoE 基准（EP8、每 rank 32 个交换条目、MoE 批次每 rank 32 至 256）上，MoE 重叠交换比串行快 1.157 至 1.722 倍，稳态下完全隐藏（ρ ≈ 1），突发工况在 MoE 批次 ≥128/rank 时完全隐藏。</p>
+<p><strong>索引计算层：融合局部解析与注意力。</strong> 索引计算层（HY4 里 21/78 层，DeepSeek-V3.2 里全部层）上，闪电索引器刚产出选中集，本层注意力核马上要用，没有跨层前瞻窗口。朴素的未融合流水线要先跑解析核，把逻辑 token ID 译成物理 GPU 槽、把地址数组写回 HBM，再让注意力核从 HBM 读回地址数组、然后取 KV 条目。XPool 把局部槽解析直接融进注意力核：解析出的物理槽地址留在寄存器或共享内存里，局部槽准备与常驻条目上的注意力重叠。每 GPU 128 至 512 个查询、packed FP8 KV、稳态下，融合的解析-注意力比未融合路径快 1.132 至 1.361 倍。</p>
+<h3>九、实测：批次翻 2.40 至 3.44 倍，吞吐多 42.0% 至 62.6%</h3>
+<p>评测在双路 8 卡服务器节点上跑（DP8、EP8、注意力 TP1、MTP = 3、FP8 MLA KV 缓存、3P1D RDMA 解耦），负载是 InfiniteBench Code.Debug（80k 至 120k token）与 NarrativeQA（50k+ token）。XPool 解决容量-算力缺口，没有牺牲步效率：</p>
+<table>
+<thead>
+<tr>
+<th>服务配置</th>
+<th>架构 / 分层模型</th>
+<th>不同 KV 容量</th>
+<th>HY4 与 DS-V3.2 活动批次增益</th>
+<th>相对基线的输出吞吐增益</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SGLang（仅 GPU）</td>
+<td>仅 GPU HBM</td>
+<td>G</td>
+<td>基线（b_max，对 vLLM-Ours）</td>
+<td>XPool 比 SGLang 快 1.83 至 3.37 倍</td>
+</tr>
+<tr>
+<td>ECHO（OSDI '26）</td>
+<td>GPU 当缓存（HBM 镜像主机）</td>
+<td>C（HBM 不扩展）</td>
+<td>比 XPool 小 1.16 至 1.42 倍</td>
+<td>XPool 比 ECHO 快 2.79 至 7.82 倍</td>
+</tr>
+<tr>
+<td>SGLang + HiSparse</td>
+<td>GPU 当缓存（HBM 镜像主机）</td>
+<td>C（HBM 不扩展）</td>
+<td>比 XPool 小 1.24 至 1.46 倍</td>
+<td>XPool 比 HiSparse 快 1.18 至 2.51 倍</td>
+</tr>
+<tr>
+<td>vLLM-Ours（仅 GPU）</td>
+<td>仅 GPU HBM</td>
+<td>G</td>
+<td>1.0 倍（b_max）</td>
+<td>HY4 Code.Debug 上 15,853 tok/s</td>
+</tr>
+<tr>
+<td>XPool（基于 vLLM）</td>
+<td>GPU 当容量（零冗余）</td>
+<td>C+G（2.05 倍 GPU-only）</td>
+<td>2.40 至 3.44 倍（平均 2.86 倍）</td>
+<td>+42.0% 至 +62.6%（HY4 Code.Debug 上 25,776 tok/s）</td>
+</tr>
+</tbody>
+</table>
+<p>HY4 上 120k 上下文的每步执行分解，解释了批次扩大时算术强度为什么干净地往上走：</p>
+<ul>
+<li><strong>步时间只涨 24.5%、并发翻 2.53 倍。</strong> 注意力与索引随批次近线性涨（两者都读每请求状态），MoE 活动时间只涨 18.5%。EP8 稀疏解码下，MoE 专家 GEMM 稳稳落在 roofline 的内存带宽 bound 区，受 4-bit 专家权重从 HBM 加载制约；多喂 token 复用已经取回的专家权重。</li>
+<li><strong>侧流交换全程隐藏。</strong> 索引计算层上侧流双向交换 167.4 微秒，塞进 211.8 微秒 MoE 窗口；索引共享层上 170.8 微秒，塞进 199.0 微秒 MoE 窗口。</li>
+<li><strong>GPU-as-Cache 在现代 HBM 比例上失效。</strong> SGLang + HiSparse 把 DeepSeek-V3.2 Code.Debug 的批次扩了一点，净吞吐只多 10.2%，重复的主机容量限制了批次余量、传输开销又侵蚀步时间。ECHO 在全部四个测试负载上都输给 GPU-only 的 SGLang。</li>
+</ul>
+<h3>十、生产经验三条</h3>
+<p>零冗余 KV 合池把故障模式挪到了生产集群里的新位置：</p>
+<ul>
+<li><strong>稳态时间局部性不可谈判。</strong> XPool 的 8-CTA MoE 重叠假定稳态缺失率约 2%（每步约 41 个 token）。负载模式跳到 50% 压力缺失（每步 1,024 个条目），双向 PCIe 交换会超出 MoE 计算窗口、暴露在关键路径上。按层画 token 复用热度图，再定 G 相对活动请求工作集的大小。</li>
+<li><strong>索引键常驻 GPU HBM。</strong> XPool 把紧凑的 FP8 索引键排除在分层池之外。卸载索引键会让每步 Top-k 扫描在注意力或交换调度开始前就卡住；先给持久索引状态留 HBM 余量，再把剩下的交给 G。</li>
+<li><strong>PCIe D2H 仲裁是一等 PD 原语。</strong> 换成 GPU-as-Capacity 后，牺牲者写回与解耦 prefill 准入共用本地 PCIe 上行。GPUDirect RDMA 后面跑零冗余池，没有软件分块（1 MiB）与暂停门，会把 14% 的集群解码吞吐输给队头 DMA 阻塞。</li>
+</ul>
+<p>给跑长上下文稀疏模型的基础设施团队的建议：G 接近 C 时，别再把 GPU 常驻 KV 块往主机 DRAM 里镜像；稳态条目严格分在 C+G 两层、图内跑分桶驱逐、后台 PD 吸入受 1 MiB 写回优先暂停门节制。</p>
+<h2>局限</h2>
+<ul>
+<li>博客是对 arXiv:2612.05921 的解读，不是论文本身；数字全部来自作者团队自己的 8 卡节点实测，没有第三方复现。</li>
+<li>评测只覆盖 HY4 与 DeepSeek-V3.2 两个模型、InfiniteBench Code.Debug 与 NarrativeQA 两个负载、MTP = 3 的 3P1D 配置；其他模型、其他 MTP 配置、混合负载下的缺失率漂移没有数据。</li>
+<li>3.44 倍批次与 +62.6% 吞吐是稳态工况（缺失率约 2%）下的上限区间；50% 压力缺失下交换重新暴露，收益会打折扣，具体数值没有给出。</li>
+<li>同期零冗余工作 UlaCache（arXiv:2610.29820）只在问答区里对比，没有在正文里展开；ECHO 与 HiSparse 的对比用的是作者团队自己的 vLLM-Ours 基线实现。</li>
+<li>博客正文里的公式以 LaTeX 形式嵌在页面里，文本抽取会丢公式内容；精读里的公式与基准表数字已按静态 HTML 源码逐项核对。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>容量规划先算 G/C。</strong> 可用 HBM 接近可用主机内存时，GPU-as-Cache 的备份拷贝不再是小开销，而是直接浪费近半容量；G/C 是决定要不要上零冗余池的第一性判据。</li>
+<li><strong>改不变量之前先给代价建模。</strong> 取消备份之前，先把交换链写成（1−ρ）×（决策 + 写回/D2H + 回召/H2D）的模型，量出 28% 的侧流占比与串行暴露的 28% 步时间代价，再决定三件套的投入顺序。</li>
+<li><strong>驱逐不要全排序。</strong> 32 个冷桶 × 8 个逻辑 epoch 的分桶结构，在 CUDA 图里比稳定全排序快 3.38 至 3.95 倍，代价只是 64 步未来复用率最多掉 6.40 个百分点；静态形状与图捕获的约束下，分桶比排序更合适。</li>
+<li><strong>PCIe 仲裁要当一等原语设计。</strong> 1 MiB 软件分块（排空 11.12 微秒对 4 MiB 的 28.76 微秒）+ 写回优先暂停门 + 双流拷贝，三件套把 P99 从 67.39 微秒压到 38.82 微秒；没有这套，零冗余池会把 14% 的集群解码吞吐输给队头 DMA 阻塞。</li>
+<li><strong>分层隐藏要按层分治。</strong> 共享层有前瞻窗口，用 8-CTA 侧流交换藏进 MoE 窗口；计算层没有窗口，把解析融进注意力核的寄存器与共享内存；两种隐藏的加速区间（1.157 至 1.722 倍对 1.132 至 1.361 倍）来自不同的约束，不要用一种办法套全部层。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
