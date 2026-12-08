@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>从零手写LLM推理引擎：10步优化，RTX 3060吞吐翻14倍逼近vLLM · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>从零手写LLM推理引擎：10步优化，RTX 3060吞吐翻14倍逼近vLLM</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://easonhuang.dev/blog/llm_inference_engine">https://easonhuang.dev/blog/llm_inference_engine</a></div>
+<h1>从零手写LLM推理引擎：10步优化，RTX 3060吞吐翻14倍逼近vLLM（4⭐，No.207）</h1>
+<ul>
+<li>原文：Building an LLM Inference Engine from Scratch (vLLM-level Throughput)，Eason Huang，easonhuang.dev 个人博客</li>
+<li>原文链接：https://easonhuang.dev/blog/llm_inference_engine</li>
+<li>收藏日期：2026-12-08</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）</li>
+</ul>
+<h2>一句话要点</h2>
+<p>从零用 PyTorch 手写一个 LLM 推理引擎服务 Qwen3-0.6B，10 项优化逐阶叠加：RTX 3060 上最大吞吐从 150 提到 2,143 token/秒（约 14 倍），TTFT p50 从 2,241 毫秒降到 24 毫秒，达到 vLLM 吞吐（2,176 token/秒）的约 98%。</p>
+<h2>为什么值得读</h2>
+<p>这是一篇把推理引擎从第一性原理手写出来的实战记录：不是讲某个引擎的用法，而是从一个最简单的循环出发，每加一项优化就给出可跑的代码与实测数字——静态批处理、KV 缓存、连续批处理、分块预填充、FlashAttention、分页 KV 缓存、前缀缓存、CUDA 图、重叠调度、torch.compile，10 步的瓶颈、收益与代价全部落在同一张主表上（serve 基准，1.8 req/s，p50）。对照是 vLLM 0.34.0 与 SGLang 0.5.23，同一负载、同一指标，最终结果只差 2% 左右，结论可信。</p>
+<p>对想理解推理引擎的人，这篇的价值在于优化的顺序本身就是一张路线图：每一阶解决上一步留下的瓶颈，每一阶的代价也写得明明白白（连续批处理换来 ITL p99 尖峰，分块预填充拿 TTFT 换 ITL，重叠调度在低负载下几乎没用）。代码在 GuyOnWifi/scheduler 仓库，照着就能复现。</p>
+<h2>核心结论</h2>
+<ul>
+<li>基准方法：对象是 bf16 下的 Qwen3-0.6B，跑在 12 GB 的 RTX 3060 上，对照 HuggingFace 实现校验正确性。指标取 TTFT、TPOT、ITL、E2E 的 p50、p90、p99；三类基准中 serve（用户以 1.8 req/s 泊松到达）是主基准，每次发 100 个请求，提示随机 token、512 个输入、128 个输出 token，长度在 ±80% 内均匀抽取，输出平均约 90 个 token。vLLM 0.34.0 与 SGLang 0.5.23 用默认配置跑 bf16。</li>
+<li>测法口径：这个引擎在进程内测基准（基准驱动直接调 engine.step()，立刻给 token 打时间戳，没有 HTTP、没有分词与解词），vLLM 与 SGLang 走各自的 OpenAI 兼容 HTTP 服务器加流式输出；每 token 约 4–5 毫秒时这点开销不容忽视，测法对这个引擎略有利。每个数字来自单次运行，只有 SGLang 的最大 TPS 是 3 次的均值。</li>
+<li>静态批处理与屋顶线：解码是访存受限的，每步都要把整个模型权重从显存流过；Qwen3-0.6B 的 bf16 权重约 1.2 GB，RTX 3060 标称带宽 360 GB/s，单序列上限 TPS ＝ 360 ÷ 1.2 ＝ 300 token/秒。拐点是峰值算力除以显存带宽（51.2 TFLOP/s ÷ 360 GB/s ≈ 每字节 142 次浮点运算），批量约 142 处进入计算主导。注：超频后实测约 403 GB/s 与 55.7 TFLOP/s，实际数字可能略高于估计。</li>
+<li>KV 缓存：把已处理 token 的 K、V 存起来，每解码步只算新 token（旧查询不用存，因为注意力是因果的、旧查询不会再用），每解码步从 83.6 毫秒降到 11.2 毫秒（7.5 倍）。主表上这一步就是基线：TTFT p50 2,241 毫秒、TPOT p50 18.1 毫秒、最大 TPS 150 token/秒。</li>
+<li>连续批处理：每一步接纳新请求、撤下已完成的请求，不再等整个 batch 跑完；每个请求占一个 KV 槽位，进出时分配与回收。TTFT p50 从 2,241 降到 57 毫秒（39 倍），最大吞吐从 150 提到 224 token/秒，E2E p50 从 3,740 降到 1,622 毫秒；TPOT 不变，因为只改了调度。代价是 ITL p99 从 22.8 升到 75.9 毫秒，新请求的预填充会拖住所有人的解码。</li>
+<li>分块预填充：把长提示切成固定大小的块，每步和正在进行的解码共享；照搬 vLLM 的 token_budget 策略，先处理全部解码，再用剩下的预算预填充。ITL p99 从 75.9 降到 65.7 毫秒，代价是 TTFT p50 从 57 升到 75 毫秒。</li>
+<li>FlashAttention：片上 SRAM 分块算注意力，在线 softmax 让 n×n 得分矩阵永远不写回 HBM/VRAM，内存从 O(n²) 降到 O(n)；核用 FlashInfer。TPOT p50 从 18.1 降到 10.6 毫秒，TTFT p99 从 191 降到 72.6 毫秒，最大吞吐从 222 提到 577 token/秒。FlashAttention-2 改进了工作划分，解码时 Flash-Decoding 把 KV 序列切分到多个线程块上。</li>
+<li>Ragged 张量：把变长序列存成指针列表加数据（CSR 布局），不用填充成一个张量，省显存；FlashInfer 要求先调 plan() 传入 indptr 与分页 KV 的 ragged 张量。去掉填充后预填充变快，p99 延迟从 191 降到 72.6 毫秒，解码 TPOT p50 从 18.1 降到 10.6 毫秒、p99 从 29.4 降到 12.1 毫秒。</li>
+<li>分页 KV 缓存：借鉴操作系统虚拟内存的页表思想，把每个请求的 K、V 存在按需分配的小页里，只分配真正用的页；引擎自己算注意力元数据，接纳时分配、完成时释放、空间不够时抢占（放回等待队列，等有空间再重新预填充）。最大吞吐从 577 提到 1,315 token/秒，其他指标不变。</li>
+<li>前缀缓存：一个 token 的 KV 只依赖它前面的 token，共享前缀的提示在前缀上有相同的 KV；用 vLLM 风格的哈希链（前一个块的哈希与当前 token id 做哈希）找最长前缀匹配，引用计数管理共享块，空闲块放进 deque 尾部、从头部取用，让缓存“保温”更久。共享前缀负载上 TTFT p50 从 47 降到 17.8 毫秒，p99 从 98 降到 31 毫秒。注：不满 100% 的块不算；SGLang 用基数树（RadixAttention）按 token 而不是按块匹配前缀。</li>
+<li>CUDA 图：解码步的核启动记录一次、之后单次启动重放，去掉 CPU 开销导致的 GPU 空等；只对解码可行（输入形状一致，每个请求 1 个 token），在批量 1、2、4、8、16、32、64 下记录，找最近的一个填充重放，填充行写入预留的“哑”KV 缓存页。TPOT p50 从 9.6 降到 6.7 毫秒（-30%），ITL p99 从 23.3 降到 17.1 毫秒，最大吞吐从 1,296 提到 1,380 token/秒。</li>
+<li>重叠调度：CPU 在 GPU 还在跑第 n 步时准备第 n+1 步，用 num_scheduled 跟踪在途 token，第 n+1 步输入里还没生成的 token 留占位符、在 GPU 上直接从第 n 步的 argmax 填进去。1.8 req/s 时几乎没帮助；负载下（8 req/s，共享前缀）ITL p99 从 16.2 降到 12.3 毫秒，TPOT p99 从 9.2 降到 8.3 毫秒。代价是 TTFT 变差：主基准 p99 从 66.7 升到 75.8 毫秒，共享前缀基准 p50 从 17.0 升到 22.4 毫秒。</li>
+<li>torch.compile 与调参：torch.compile 把一串 PyTorch 算子融合成更少的核（TorchInductor 为默认后端，在 GPU 上生成带融合算子的 Triton 核），数据往返 HBM 的次数变少；注意力里非 PyTorch 原生的 KV 写入步骤用 @torch.compiler.disable 关掉优化。单 compile 就把 TPOT p50 从 6.1 降到 4.6 毫秒、TTFT p50 从 39 降到 27 毫秒、最大 TPS 从 1,451 提到 1,911；调参（token_budget 从 512 提到 2,048、num_pages 从 2,048 提到 4,096、CUDA 图记录到批量 128）拿到剩下的部分，到 2,143 token/秒，约是 vLLM 的 98%。</li>
+<li>最终结果：到达率从 1 扫到 16 req/s，低负载时比两个引擎落后 0.3–0.5 毫秒/token，但 batch 变大后开销分摊到更多 token 上；到 8 req/s 时超过 vLLM，始终在 SGLang 的约 6% 以内。</li>
+</ul>
+<h2>分节要点</h2>
+<p><strong>基准与结果</strong>：bf16 Qwen3-0.6B、12 GB RTX 3060；TTFT/TPOT/ITL/E2E 取 p50、p90、p99；serve 是主基准（1.8 req/s 泊松到达，100 个请求，512 输入/128 输出 token，输出平均约 90 个 token）；主表逐阶记录每项优化的 TTFT p50、TPOT p50、最大 TPS；vLLM 0.34.0 与 SGLang 0.5.23 默认配置 bf16 对照。</p>
+<p><strong>Qwen架构摘要</strong>：28 层堆叠解码器层；RoPE、GQA（键与值由若干头共享）、RMSNorm、QKNorm（RoPE 与点积之前对键与查询做 RMSNorm）、SwiGLU（门矩阵用 SiLU 激活）；模型入口 forward(input_ids, meta, kv_cache)，BatchMeta 存当前 batch 信息，调度器遵循 Engine 协议（add_request、step、has_unfinished）。</p>
+<p><strong>静态批处理</strong>：多请求一起过模型，权重从显存读一次、服务整个 batch；解码访存受限，单序列上限约 300 token/秒；增大批量让权重读取在整个 batch 里复用，总吞吐大致按比例上升，直到计算占主导；拐点批量约 142。</p>
+<p><strong>KV缓存</strong>：K、V 存成两个大张量、一次性在前面清零分配；注意力既写缓存也对缓存做注意力；每解码步 83.6 毫秒降到 11.2 毫秒（7.5 倍）；主表基线 TTFT p50 2,241 毫秒、TPOT p50 18.1 毫秒、最大 TPS 150 token/秒。</p>
+<p><strong>连续批处理</strong>：动态队列代替等整个 batch 跑完；空闲 KV 槽位存在引擎里，接纳时分配、完成时回收；TTFT p50 2,241 降到 57 毫秒（39 倍），最大 TPS 150 提到 224；代价是 ITL p99 22.8 升到 75.9 毫秒。</p>
+<p><strong>分块预填充</strong>：token_budget 策略，先解码、再用剩余预算预填充；请求用 num_computed 存已预填充的 token 数；ITL p99 75.9 降到 65.7 毫秒，代价是 TTFT p50 57 升到 75 毫秒。</p>
+<p><strong>FlashAttention</strong>：在线 softmax 的重缩放技巧（存运行最大值与运行分母，新元素到来时分母乘 e^(m旧−m新)）；Q、K、V 在一个融合核里流过片上 SRAM，n×n 矩阵不进 HBM；TPOT p50 18.1 降到 10.6 毫秒，最大吞吐 222 提到 577 token/秒。</p>
+<p><strong>Ragged张量（h3）</strong>：CSR 布局，data_ptr 存每份数据的范围；免填充省显存，很多注意力核（包括 FlashInfer）都用这种布局；plan() 之后直接调 FlashInfer 的核拿输出。</p>
+<p><strong>分页KV缓存</strong>：PagedKVCache 形状为 (layers, num_blocks, 2, num_kv_heads, block_size, head_dim)；接纳时只当提示的页数加预留（每运行请求 1 页）放得下才接纳；完成时归还页；解码跨进新页且无空闲页时抢占最后一个请求、放回等待队列重新预填充；最大 TPS 577 提到 1,315 token/秒。</p>
+<p><strong>前缀缓存</strong>：块哈希链 + 贪心最长前缀匹配 + 引用计数；空闲块 deque 尾部进、头部取；完成时引用计数减 1，降到 0 才回空闲队列；共享前缀负载 TTFT p50 47 降到 17.8 毫秒、p99 98 降到 31 毫秒。</p>
+<p><strong>CUDA图</strong>：eager 模式下准备加启动核的时间比 GPU 跑核还长，GPU 空等；记录一串核启动然后重放；静态 GPU 缓冲区在最大批量下一次性分配好，每步把 batch 拷进去；混合预填充与解码的 batch 处理不了，走 eager；vLLM 用分段图或完整图绕过，SGLang 调度器不混合预填充/解码。</p>
+<p><strong>重叠调度</strong>：step() 先 schedule() 第 n+1 步（只启动、不等），再 process() 第 n 步；argmax 留在 GPU 上给第 n+2 步，往 CPU 的拷贝用 pinned 加 non_blocking；1.8 req/s 时几乎没帮助，作者认为可能是 CUDA 图已经帮了大忙、也可能是 0.6B 小模型的解码步太短。</p>
+<p><strong>torch.compile</strong>：一行代码开启（dynamic=True），TorchInductor 生成融合 Triton 核；KV 原地写入用 @torch.compiler.disable 关掉优化，防止被改成复制、更新、再拷回；调参最大一项是 token_budget 512 提到 2,048。</p>
+<p><strong>最终结果</strong>：到达率 1 到 16 req/s 扫描；低负载落后 0.3–0.5 毫秒/token；8 req/s 时超过 vLLM，始终在 SGLang 的约 6% 以内。</p>
+<h2>局限</h2>
+<ul>
+<li>只在一张 RTX 3060、0.6B 小模型上验证过；大模型与多卡需要跨卡并行，文中未涉及。</li>
+<li>测法口径不对等：本引擎在进程内测基准（无 HTTP、无分词与解词），vLLM 与 SGLang 走 OpenAI 兼容 HTTP 服务器加流式输出；每 token 约 4–5 毫秒时这点开销不容忽视，数字对本引擎略有利。</li>
+<li>每个数字多为单次运行（只有 SGLang 的最大 TPS 是 3 次的均值），未给误差带；附录完整结果表与致谢、Resources 已按规则删除，不进精读。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>10 步优化的叠加顺序本身就是一张推理引擎路线图：批处理、KV 缓存、连续批处理、分块预填充、FlashAttention、分页 KV 缓存、前缀缓存、CUDA 图、重叠调度、torch.compile，每阶的瓶颈、收益与代价都可算。</li>
+<li>屋顶线速算：解码访存受限，单序列 TPS 上限 ≈ 显存带宽 ÷ 模型权重大小；拐点批量 ≈ 峰值算力 ÷ 显存带宽 ÷ 每字节浮点运算次数。</li>
+<li>token_budget 调度：先处理全部解码，再用剩余预算预填充，是 vLLM 同款、拿来就能用的策略。</li>
+<li>分页 KV 缓存加哈希前缀缓存加引用计数，是 vLLM/SGLang 的标准组合；页表思想直接照搬操作系统虚拟内存。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
