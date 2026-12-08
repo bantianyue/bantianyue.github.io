@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GPT-5.6,DeepSeek V4,Kimi K3：推理力度怎么调，六大开源旗舰的努力档位训练配方 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>GPT-5.6,DeepSeek V4,Kimi K3：推理力度怎么调，六大开源旗舰的努力档位训练配方</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://magazine.sebastianraschka.com/p/controlling-reasoning-effort-in-llms">https://magazine.sebastianraschka.com/p/controlling-reasoning-effort-in-llms</a></div>
+<h1>GPT-5.6,DeepSeek V4,Kimi K3：推理力度怎么调，六大开源旗舰的努力档位训练配方（4⭐，No.194）</h1>
+<ul>
+<li>原文：Controlling Reasoning Effort in LLMs，Sebastian Raschka，Ahead of AI（2026-07-18 发表）</li>
+<li>原文链接：https://magazine.sebastianraschka.com/p/controlling-reasoning-effort-in-llms</li>
+<li>收藏日期：2026-12-08</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程</li>
+</ul>
+<h2>一句话要点</h2>
+<p>推理力度在推理时只是一句系统提示词，但要让模型按档位行事，训练时就要把力度标签放进监督微调与 RLVR：不同档位配不同的长度惩罚与上下文窗口，模型在样本里学会力度标签与推理长度的对应关系；六大开源旗舰各有配方，而模型尺寸与推理力度是两根独立的扩展轴。</p>
+<h2>为什么值得读</h2>
+<p>这是把“推理力度档位”从界面选项还原成训练配方的最完整的一篇：先讲清推理模型是什么、RLVR 怎么训出推理行为、＜think＞标记为什么只是装饰，再讲 Qwen3 的思考模式开关怎么实现，然后拆解力度档位在训练时的两种通用做法（档位条件化的长度惩罚、档位条件化的 SFT），最后逐个拆开六份开源旗舰技术报告里的真实配方——DeepSeek V4 的分专家蒸馏、Nemotron 的硬预算截断、Kimi 的 Toggle 交替与九专家蒸馏、GLM-5 的轮次级思考、Qwen3 的模式融合、Inkling 的连续努力值。适合正在做推理模型后训练、或在推理服务里调成本与准确率权衡的人：档位不是提示词工程，是训练时就埋进去的行为。</p>
+<h2>核心结论</h2>
+<ul>
+<li>推理模型是什么：AI 语境里的推理模型指输出中间推理轨迹的模型，先一步步推导再给最终答案，而不是像人一样推理。GPT-5.6 家族有三个尺寸，每个尺寸大约五六种推理力度档位。</li>
+<li>RLVR 怎么训出推理：DeepSeek-R1 提出用可验证奖励强化学习（RLVR）把 LLM 训成推理模型，答对得 1、答错得 0，可验证领域主要是数学（符号检查器验算）与代码（编译器、单元测试验证）。推理轨迹本身不进训练信号——R1 论文报告说，试过把中间回答信息用于训练，但对模型训练没有帮助，最终没用；过程奖励模型是否该把中间轨迹纳入训练信号，仍是活跃的研究方向。</li>
+<li>“顿悟”时刻：只靠输出奖励训练，模型居然学会了写中间解释、回溯、自我纠错，自我纠正的时刻被称为“顿悟”时刻。DeepSeek-R1 与 Kimi K1.5 同一天（2025 年 1 月 22 日）上 arXiv，RLVR 这个术语则早两个月就出现在 Tülu 3 里。R1 更出名的原因之一是它证明了纯强化学习就能得到推理行为：R1-Zero 比 R1 弱，但证明了 RLVR 足以教会模型生成并使用推理轨迹。如今大多数 LLM 实际上都是推理模型，都经过某种形式的 RLVR 训练。</li>
+<li>推理扩展是第二条路：提升推理任务表现就两条路，训练扩展与推理扩展。RLVR 训练本身已隐含一种推理扩展——推理模型推理时输出的 token 比常规 LLM 多；输出长度还能通过推理力度档位进一步调节；自洽性（多数投票）可叠加在推理训练之上，DeepSeekMath-V2 在专攻数学的推理模型上叠加极端推理扩展，在有挑战性的数学奥赛类问题上取得最先进的成绩。</li>
+<li>＜think＞标记只是装饰：标记不会让模型推理，也不是好推理表现的必需品，不用这些分隔符训练同一个模型，很可能达到相近的基准成绩。标记的作用只是标出推理轨迹的起止，让训练管线或界面能把它与最终答案分开、必要时隐藏。实现方式通常是在 RLVR 阶段加格式奖励，总奖励 R_total = R_accuracy + R_format。</li>
+<li>推理模式的开关：第一代推理模型是专用的，DeepSeek-V3 与 DeepSeek-R1 是分开的两个模型，R1 没有内置开关，再简单的提示词也会输出冗长回答。Qwen3 用“Thinking Mode Fusion”（思考模式融合）实现开关：一个额外的 SFT 阶段同时给模型看思考与非思考样本（/think 样本含推理轨迹，/no_think 样本以空的＜think＞＜/think＞块开头配简短答案），随后的通用 RL 阶段强化模式与格式遵循。推理时 <code>enable_thinking=False</code> 本质上是在助手回答开头预填空的＜think＞＜/think＞，起“硬”开关作用；/think 与 /no_think 标记是“软”开关。</li>
+<li>力度档位的两种通用实现：推理时靠系统提示词选档（如 gpt-oss 的“Reasoning effort: low/medium/high”），训练时有两种做法。第一，在 RLVR 过程里针对不同的系统提示词施加不同的长度惩罚，low 档用高的长度惩罚，high 档用轻微惩罚或不惩罚。第二，在 RLVR 之后通过 SFT，让模型按不同的力度指令微调，训练数据里的提示词配上具有期望推理量的目标回答。两种做法也可以结合，gpt-oss 与 GPT-5.6 很可能都是这么做的。OpenAI 没有公开力度档位的实现细节，以上是有根据的推测。</li>
+<li>Inkling 的连续努力值：Inkling 技术报告给出了一个相对具体的力度档位训练例子。大规模 RL 中对每个样本做两件事：在系统消息里指定期望的力度档位，调整每个生成 token 的成本，概念上的奖励是 R(e) = R_task − λ(e) · N_tokens。低力度用更大的单位 token 成本，鼓励更短的推理轨迹；高力度用更小的单位 token 成本。推理时收到类似“Thinking effort level: 0.8”的系统消息。与 gpt-oss、GPT-5.6 的区别是，力度标签是 0 到 1 之间的连续数字，而不是 low、medium、high 这类序数标签；力度条件化主要放在推理 RL 阶段，而不只放在后面的 SFT 阶段。Inkling 的大部分后训练来自异步 RL，做了超过 3000 万次 rollout。</li>
+<li>两根独立的扩展轴：模型尺寸与推理力度是两根独立的旋钮。选 Luna、Terra 或 Sol 是换模型本身（训练扩展的代理指标），改推理力度是推理时扩展（模型权重不变，只改 token 用量）。两种做法都能提高基准分数、也都增加成本，曲线会重叠：较小的模型在较高的推理力度下，有时能达到与较大模型在较低推理力度下相近的分数。提高推理预算到某个程度会饱和，变得不经济，这在 GPT-5.6 Sol 模型上看得更清楚。</li>
+<li>DeepSeek V4 分专家蒸馏：三种模式 Non-think、Think High、Think Max。Think Max 多一条特殊的系统指令，以“Reasoning Effort: Absolute maximum with no shortcuts permitted.”开头，背后是不同的训练配置：每种模式用自己的上下文窗口与长度惩罚，Think Max 的上下文窗口比 Think High 更长、长度惩罚更小。最终模型通过对上述教师做同策略蒸馏得到：每种模式先从基座模型出发做 SFT 再用 GRPO 做 RLVR，专家配置各不相同，然后连同领域专家一起蒸馏进同一个检查点，支持全部三种力度模式。系统指令选择的是后训练时创造出来的行为，把同样的指令加到任意模型上不会有同样的效果。</li>
+<li>Nemotron 3 Ultra 学到的模式加硬预算：三种档位 reasoning-off、regular、medium-effort，medium-effort 是比 regular 更便宜的推理模式。SFT 阶段用 GPT-OSS-120B 的 medium-effort 模式生成的样本引入这个模式，随后在 RLVR 中进一步优化，约 2.5% 的 RLVR 提示词使用 medium-effort。预算感知训练的第二个 SFT 组件取常规推理轨迹，在随机选定的 token 预算处截断、保留原始最终答案，插入的＜/think＞标记在 SFT 损失中被掩掉，让模型学会推理块被外部关闭后仍接着给答案。推理时三种模式都通过聊天模板选择，regular 与 medium-effort 还能与独立的推理时推理预算组合使用，预算起外部停止机制的作用。</li>
+<li>Kimi K2.5 的 Toggle 交替：固定 token 预算会让模型对短解法过拟合，变得更简洁但可能失去从额外推理算力中受益的能力。Toggle 每隔固定数量的训练迭代，在预算阶段与无约束阶段之间交替：预算阶段鼓励正确解法保持在针对每个问题设定的 token 预算内，无约束阶段恢复通常的最大生成长度。每个问题的预算从 RLVR 中正确 rollout 的回答长度里选一个百分位数估计，只有当该问题的平均准确率超过阈值时才激活预算约束。在 K2 Thinking 上评估，Toggle 把生成 token 减少了约 25% 到 30%，基准表现几乎不变，同样的行为也从数学与编程 RL 任务迁移到了 GPQA 与 MMLU-Pro。</li>
+<li>Kimi K3 的九专家蒸馏：Kimi K3 有 low、high、max 三种推理模式。每个训练问题先估计一个初始 token 预算，在简单的可验证任务上回答正确通常得 +1 分、错误得 0 分，但超过选定的 token 预算奖励会被设为 −1。先用相对宽松的预算训练一个 max 力度版本（“专家”），再降低预算训练 high 与 low 力度版本；这个过程在通用任务、通用智能体与编程智能体三个领域各重复一次，每个领域各有一位专家对应每个力度档位，一共九位专家模型，再通过多教师同策略蒸馏合并进一个 Kimi K3 模型。推理时提示词里一句自然语言的 thinking-effort 指令就能告诉模型用哪个力度档位。Kimi Code 文档列出 low、high、max 三种档位，max 是默认值，通过 reasoning_effort 参数传入。</li>
+<li>GLM-5 的轮次级思考：把 GLM-4.5 的二元思考开关扩展到多轮与工具使用场景，三种相关行为是交错思考（每次回答与工具调用前插入一段推理）、保留思考（多轮对话里保留此前的推理块供之后复用）、轮次级思考（一次对话里为每个请求单独开启或关闭推理）。推理时轮次级思考才是真正的开/关切换：思考开启时助手回答以＜|assistant|＞＜think＞开头，关闭时以＜|assistant|＞＜/think＞开头，立即关闭推理块直接进入最终答案。这些行为在多任务 SFT 期间与更新后的聊天模板一起引入，SFT 之后经历推理 RL、智能体 RL 与通用 RL，最后一步同策略蒸馏用前面各阶段的检查点作教师。</li>
+<li>Qwen3 的模式融合加推理时截断：后训练管线四个阶段是长思维链 SFT、推理 RL、Thinking Mode Fusion 与通用 RL。Thinking Mode Fusion 是实现力度开/关切换的关键阶段，模型在思考与非思考样本的混合数据上训练，随后的通用 RL 强化两种行为的指令与格式遵循。Qwen3 还支持硬思考预算，达到请求的阈值时推理段被停止并插入一条停止思考的指令，模型继续给出最终答案；这种部分推理行为没有被显式训练过，是在 Thinking Mode Fusion 之后自然出现的。比 DeepSeek V4 与 Nemotron 的配方更简单。</li>
+<li>六种配方的共同框架：第一，通过 SFT 与聊天模板引入力度模式控制，Qwen3 明确混合思考与非思考样本，GLM-5 加入交错、保留与轮次级思考模式。第二，模式条件化的 RL 阶段，上下文窗口与长度惩罚随请求的力度变化，DeepSeek V4、Nemotron 3 Ultra 与 Inkling 都用这种方法。第三，提高在显式预算下的稳健性：Nemotron 在随机截断的轨迹上训练，Qwen3 能从被强制停止的推理段继续，Kimi 交替预算 RL 与无约束 RL。</li>
+<li>结语：相似的力度标签背后，可能是单独训练的专家、混合的 SFT 数据、模式条件化的奖励、硬 token 预算，或这些方法的组合；模型基座、数据、算力与服务目标不同，很难说哪种方法最好。自动选择力度是终极目标，但 GPT-5 的 Auto 模式早先尝试过，效果失败多于成功，已从界面上移除；近期推理力度很可能仍然是显式的模型输入，最常见的是通过系统提示词传入。智能体封装或内部路由器会越来越多地根据任务状态与可用资源自动推断合适的模式与预算，同时保留用户覆盖。</li>
+</ul>
+<h2>分节</h2>
+<ul>
+<li>推理模型是什么：推理模型指输出中间推理轨迹的模型；GPT-5.6 家族三个尺寸、每个尺寸大约五六种力度档位；作者的新书《Build A Reasoning Model (From Scratch)》440 页，讲从零开发推理模型。</li>
+<li>训练扩展与推理扩展：提升推理表现的两条路；RLVR 训推理模型，推理轨迹本身不进训练信号；“顿悟”时刻是模型自我纠正的时刻；推理扩展包括输出长度调节与自洽性多数投票，DeepSeekMath-V2 叠加极端推理扩展在数学奥赛类问题上取得最先进成绩。</li>
+<li>思考标记：＜think＞标记只是装饰，不赋予推理能力；格式奖励 R_total = R_accuracy + R_format 鼓励使用标记；标记的作用是标出轨迹起止、让界面能隐藏推理过程。</li>
+<li>推理模式的开关：第一代推理模型是专用的、无开关；Qwen3 的 Thinking Mode Fusion 用 SFT 混合思考与非思考样本实现开关；enable_thinking=False 本质是预填空的＜think＞＜/think＞，是硬开关；这种开/关切换是力度档位的简化版。</li>
+<li>“推理力度”档位怎么实现：推理时系统提示词选档；训练时档位条件化的长度惩罚或档位条件化的 SFT；Inkling 用连续努力值 0 到 1，奖励 R(e) = R_task − λ(e) · N_tokens，超过 3000 万次 rollout；模型尺寸与推理力度是两根独立的轴，曲线会重叠，小模型高力度可追平大模型低力度。</li>
+<li>附赠：六种旗舰开源模型实现推理力度的方式：DeepSeek V4 分专家蒸馏（Non-think / Think High / Think Max，同策略蒸馏进同一检查点）；Nemotron 3 Ultra 学到的模式加硬预算（reasoning-off / regular / medium-effort，约 2.5% RLVR 提示词用 medium-effort，随机截断轨迹训练）；Kimi K2.5 Toggle 交替（token 减少约 25%–30%，基准几乎不变）与 Kimi K3 九专家蒸馏（low / high / max，超预算奖励 −1）；GLM-5 轮次级思考（交错、保留、轮次级三行为，多任务 SFT 引入）；Qwen3 模式融合加推理时截断（四阶段管线，硬预算自然出现）；Inkling 连续努力值条件化 RL；共同框架是 SFT 引入模式控制、模式条件化 RL、预算稳健性训练三件套。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>档位实现多为推测：OpenAI 没有公开 GPT-5.6 力度档位的实现细节，文中的两种通用做法是基于 gpt-oss 等证据的有根据的推测；Inkling 没有披露确切的奖励公式、token 成本系数，也没有说明 SFT 里是否加入了力度条件化。</li>
+<li>六份技术报告详细程度不一：DeepSeek V4 报告没有把推理模式与领域专家的描述联系得足够紧密，无法还原确切的教师分配；Kimi K3 的三种力度档位在训练时如何产生，发布文章时尚未解释，细节要等未来的 K3 技术报告；Kimi K2.5 的 instant 模式没有单独的训练配方，报告也没有披露确切的数据混合比例与是否用了额外的针对模式的 RL。</li>
+<li>性能饱和与成本口径：提高推理预算到某个点会饱和、变得不经济；Artificial Analysis 图的 x 轴是 API 成本而非原始算力，成本还取决于提供商定价与生成 token 数量，曲线形状也因基准而异，跨基准不可直接套用。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>档位条件化的长度惩罚：在 RLVR 里按档位给不同的长度惩罚（low 档重罚、high 档轻罚或不罚），或在 RLVR 后用配期望推理量的目标回答做 SFT，让模型学会力度标签与推理长度的对应关系。</li>
+<li>硬预算稳健性训练：随机截断推理轨迹、保留最终答案、把插入的＜/think＞在损失中掩掉；或像 Kimi Toggle 那样交替预算 RL 与无约束 RL，避免模型对短解法过拟合、失去从额外推理算力中受益的能力。</li>
+<li>关推理的硬开关：推理时在助手回答开头预填空的＜think＞＜/think＞块，聊天模板控制，不用改模型。</li>
+<li>两根独立轴的选型框架：模型尺寸与推理力度分开调，按想要的准确率、成本与时延选组合；小模型高力度有时能追平大模型低力度，先算这笔账再决定升模型还是加推理预算。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
