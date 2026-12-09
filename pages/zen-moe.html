@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZenMoE：同一份 NVFP4 权重，预填充 MoE 时间快 4.60 倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>ZenMoE：同一份 NVFP4 权重，预填充 MoE 时间快 4.60 倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://zencompute.dev/blog/zen-moe">https://zencompute.dev/blog/zen-moe</a></div>
+<h1>ZenMoE：同一份 NVFP4 权重，预填充 MoE 时间快 4.60 倍（4⭐，No.209）</h1>
+<ul>
+<li>原文：ZenMoE: Fast prefill and fast decode from one copy of the weights，ZenCompute 博客</li>
+<li>原文链接：https://zencompute.dev/blog/zen-moe</li>
+<li>收藏日期：2026-12-09</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：ZenMoE、NVFP4、MoE、SGLang、FlashInfer、分组 GEMM、W4A16、RTX 5090、Blackwell、Qwen4</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Qwen4-35B-A3B-NVFP4 在 RTX 5090 上，SGLang 现有 MoE 后端只能二选一：Marlin 解码快、预填充慢，FlashInfer CUTLASS 预填充快、解码慢 8.2–9.1%。ZenMoE 按 token 数分流，T≤16 解码走寄存器内精确 W4A16，T&gt;16 预填充走融合 NVFP4 分组 GEMM，共用同一份权重不复制；32K 预填充 MoE 时间从 394.5 ms 降到 85.8 ms（4.60 倍），32K TTFT 从 1,682.2 ms 降到 1,212.3 ms，权重仍占 23.47 GB。</p>
+<h2>为什么值得读</h2>
+<p>这篇把 MoE 推理里“解码与预填充要不同核”讲透了：两个阶段撞上相反的硬件瓶颈，解码访存受限、预填充算力受限，一个核调到两头平庸不如按 token 数分流。更关键的是分流不复制权重：两条路原地读同一份 FlashInfer CUTLASS NVFP4 张量，ModelOpt 排布不动，23.47 GB 权重之外还给 140K token 的 KV 缓存留出全部空间。融合的写法也值得抄：三阶段四次启动，把路由/量化、GEMM1、SwiGLU、GEMM2、归约压进一条管线，134 MB BF16 中间结果与 67 MB FP32 暂存的显存往返一次不留。数字给得全：单层微基准（T=1/8/2048/8192 四档）、SGLang 端到端表（32K/128K TTFT、bs=1 解码、显存）、精度对照（解码相对 L2 误差 0.265%、GSM8K 94.31% 对基线 93.78%），还有模式 2 的取舍（32K MoE 时间 143.5 ms 换激活误差降 10 倍）。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>两难是排布不兼容造成的。</strong> Marlin（W4A16）32K 预填充 MoE 层 394.5 ms，占 GPU 时间 23.7%；切到 FlashInfer CUTLASS（FP4 分组 GEMM + fused_finalize）降到 130.4 ms，但 bs=1 解码在 2K–128K 上下文下慢 8.2–9.1%。两后端权重排布互不兼容，同时跑等于复制一份专家权重。</li>
+<li><strong>按 token 数分流。</strong> T≤16 走精确 W4A16，T&gt;16 走融合 NVFP4 分组 GEMM；两路原地读同一份规范 FlashInfer CUTLASS NVFP4 张量（w13、w2、128×4 交错块缩放因子），权重 23.47 GB 不变。</li>
+<li><strong>解码：寄存器内反量化，精度免费。</strong> 激活保持 BF16 不量化，4 位权重从 GDDR7 流式读入，用 SM120 原生 <code>cvt.rn.f16x2.e2m1x2</code> 在寄存器里反量化再乘 BF16/FP32 激活；与 FP32 相比相对 L2 误差 0.265%，余弦相似度 0.999997。冷缓存 877–1,084 GB/s：T=1 时 16.1 µs/层，T=8 时 94.4 µs，T=16 时 163.3 µs。</li>
+<li><strong>解码的微秒级开销三招。</strong> T=1 专用路径跳过路由（单个 token 的 8 条路由就是工作清单，56–59 寄存器零溢出）；T=2..16 的 warp 特化路径处理被丢弃的路由；固定顺序 top-k 归约保证逐位稳定输出、CUDA 图捕获安全。</li>
+<li><strong>预填充：三阶段融合，中间结果不落地。</strong> 序幕（32 CTA 直方图 + 逐 token 动态 FP4 激活量化 + 输出清零 + 扫描-散射排连续块）→ GEMM1+SwiGLU+重向量化（寄存器内 SwiGLU、重向量化为 NVFP4 后写出）→ GEMM2+散射归约（向量化 <code>red.global.add.noftz.bf16x2</code> 原子操作直接累加进 BF16）。省去 expandInputRows、doActivation、finalizeMoeRouting，134 MB BF16 中间结果与 67 MB FP32 暂存的往返一次不留。</li>
+<li><strong>预填充两种模式。</strong> 模式 1（动态逐行 W4A4，1 肢）最快：T=8192 时 597.4 µs/层，690.2 TFLOPS。模式 2（ZenMargin 双肢残差激活）不加权重与累加寄存器，激活量化误差压到原来的约十分之一（相对 L2 从 13.98% 降到 1.34%，即使有 2% 的 10 倍离群值），32K TTFT 追平 CUTLASS。</li>
+<li><strong>单层微基准。</strong> T=8192 时模式 1 比 Marlin 快 4.58 倍、比 CUTLASS 快 1.71 倍；T=1 时比 Marlin 快 17.3 倍、比 CUTLASS 快 11.1 倍。T=8192 单层耗时：Marlin 2,736.4 µs、CUTLASS 1,021.6 µs、sm12x_nvfp4 1,125.4 µs、ZenMoE 597.4 µs。</li>
+<li><strong>端到端表（SGLang，配 ZenQSA）。</strong> 32K MoE GPU 时间 394.5 → 130.4 → 85.8 ms；32K TTFT（中位数）1,682.2 → 1,276.4 → 1,212.3 ms；128K TTFT（中位数）7,017.5 → 5,607.6 → 5,328.3 ms；bs=1 解码 @8K 5.40 → 5.88 → 5.31 ms；权重显存 23.37 → 23.47 → 23.47 GB。只看 32K MoE 时间，ZenMoE 比 Marlin 快 4.60 倍、比 CUTLASS 快 1.52 倍（536 µs/层，端到端 769 TFLOPS）。</li>
+<li><strong>解码反超。</strong> 解码在每个上下文长度上都比 CUTLASS 快 10.0–11.1%（把回归抹平），比 Marlin 快 1.3–3.6%。配 ZenQSA 后 TTFT 在 8K 下降 29.8%、在 128K 下降 24.1%；精度保持：32K–128K 上 13/13 通过大海捞针，完整 GSM8K 94.31%（基线 93.78%）。</li>
+<li><strong>用法。</strong> 需要 Blackwell RTX/工作站显卡（SM120/SM121）、CUDA 12.8+、PyTorch 2.4+；保持 <code>--moe-runner-backend flashinfer_cutlass</code> 让权重按规范排布加载，<code>SGLANG_SM120_NVFP4_MOE_ZEN=1</code> 打开 ZenMoE（1 = 最快模式，2 = ZenMargin 模式）；也可运行时调用 <code>zen_moe.patch_sglang(mode=1)</code> 打补丁，或直接调 <code>zen_moe.nvfp4_moe_sm120</code>；与 ZenQSA 一起打包在 ZenQwen-4 里。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>同一份权重，两种核</h3>
+<p>Qwen4-35B-A3B-NVFP4：每层 MoE 把每个 token 路由到 256 个 NVFP4 SwiGLU 专家中的 8 个（H=2048，I=512）。RTX 5090（SM120）上 SGLang 现有后端逼出两难：解码快或者预填充快，两者不可兼得。ZenMoE 对两个阶段各跑一个专用核，共用同一份 NVFP4 权重，同时打败两个后端，不额外占用显存。</p>
+<h3>SM120 上的 MoE 两难</h3>
+<p>Marlin（W4A16）解码好、长提示卡预填充：32K 预填充 MoE 层 394.5 ms（23.7% GPU 时间）。FlashInfer CUTLASS（FP4 分组 GEMM + fused_finalize）把 32K MoE 时间压到 130.4 ms，代价是 bs=1 解码在 2K–128K 上下文下慢 8.2–9.1%。换后端也行不通：权重排布互不兼容，同时跑等于复制一份专家权重。</p>
+<h3>解码与预填充为何需要不同的核</h3>
+<p>解码（T≤16）访存受限：一个 token 只激活 8 个专家、做很小的 GEMV，耗时取决于 GDDR7 读权重的带宽。预填充（T&gt;16）算力受限：几千个 token 几乎命中每个专家，权重读取摊薄到稠密矩阵上，耗时取决于 Tensor Core 吞吐。ZenMoE 按 token 数分流，同时原地读同一份规范 NVFP4 张量，权重 23.47 GB，32 GB 卡上给 140K token KV 缓存留出全部空间。</p>
+<h3>解码：寄存器内精确 W4A16</h3>
+<p>带宽受限时计算精度免费：激活 BF16 不量化，4 位权重 GDDR7 流式读入，寄存器内 <code>cvt.rn.f16x2.e2m1x2</code> 反量化再乘 BF16/FP32 激活。相对 L2 误差 0.265%，余弦相似度 0.999997。T=1 跳过路由、T=2..16 warp 特化处理丢弃路由、固定顺序 top-k 归约保逐位稳定与 CUDA 图捕获。冷缓存 877–1,084 GB/s，T=1/8/16 分别为 16.1、94.4、163.3 µs/层。</p>
+<h3>预填充：一个融合分组 GEMM</h3>
+<p>T&gt;16 切到 SM120 原生 FP4 Tensor Core MMA（<code>mma.sync … kind::mxf4nvf4.block_scale … m16n8k64</code>）。标准链路六步全精度中间结果反复进出显存；ZenMoE 压成三阶段四次启动：序幕（直方图 + 动态 FP4 量化 + 清零 + 扫描-散射）、GEMM1+SwiGLU+重向量化（寄存器内 SwiGLU、重向量化 NVFP4 后写出）、GEMM2+散射归约（向量化 bf16x2 原子累加）。两 GEMM 用 128/64 行分块、BK=128、2–3 级 cp.async 流水线、ldmatrix.x4，每 SM 2 个 CTA，零溢出。模式 1 最快（597.4 µs/层 @T=8192，690.2 TFLOPS）；模式 2 用 ZenMargin 双肢残差换精度（13.98% → 1.34%），32K TTFT 追平 CUTLASS。</p>
+<h3>实测</h3>
+<p>单张 RTX 5090，第 0 层。T=8192：模式 1 比 Marlin 快 4.58 倍、比 CUTLASS 快 1.71 倍；T=1：比 Marlin 快 17.3 倍、比 CUTLASS 快 11.1 倍。端到端 SGLang 表（参数相同，CUTLASS 与 ZenMoE 含 ZenQSA，Marlin 为原厂基线）：32K MoE 时间 85.8 ms（4.60×/1.52×），32K TTFT 1,212.3 ms，128K TTFT 5,328.3 ms，bs=1 解码 @8K 5.31 ms。TTFT 配 ZenQSA 后 8K 降 29.8%、128K 降 24.1%，精度 13/13 大海捞针、GSM8K 94.31%。</p>
+<h3>用法</h3>
+<p>Blackwell（SM120/SM121）+ CUDA 12.8+ + PyTorch 2.4+；<code>integrations/sglang/apply_to_sglang.py</code> 打补丁后设环境变量 <code>SGLANG_SM120_NVFP4_MOE_ZEN=1</code> 启动 SGLang（<code>--moe-runner-backend flashinfer_cutlass --ple-offload-embedding --chunked-prefill-size 8192</code>）；或运行时 <code>zen_moe.patch_sglang(mode=1)</code>；独立入口 <code>zen_moe.nvfp4_moe_sm120(x, w13, w2, quant_scales, topk_ids, topk_weights, mode=1)</code>。</p>
+<h3>局限</h3>
+<p>固定模型形状：专为 E=256、top_k=8、H=2048、I=512（Qwen4-35B-A3B-NVFP4）定制，形状检查把关。只支持 SM120/SM121：依赖 Blackwell 专用的 FP4 mma.sync 与 cvt.rn.f16x2.e2m1x2 指令。模式 2 换精度要付出预填充吞吐（32K MoE 时间 143.5 ms 而非 85.8 ms），不过 32K TTFT 仍追平 CUTLASS、保留全部解码收益。微基准说明：T=1 与 T=8 单层计时按 DRAM 冷缓存测得，跨后端比较请用端到端 SGLang 解码表。</p>
+<h2>局限</h2>
+<ul>
+<li>只在一张 RTX 5090、Qwen4-35B-A3B-NVFP4 一个模型形状上验证过；换模型要改形状特化。</li>
+<li>只支持 Blackwell SM120/SM121，指令集绑定深，换代要重写。</li>
+<li>模式 2 的精度换吞吐：32K MoE 时间从 85.8 ms 回到 143.5 ms，离群值多的负载上才划算。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>按 token 数分流是通用模式：解码访存受限、预填充算力受限，两个阶段本来就该用不同的核；分流的代价是权重排布，解法是两路原地读同一份规范张量。</li>
+<li>融合的收益在显存往返不在算子本身：134 MB BF16 中间结果与 67 MB FP32 暂存的往返砍掉后，32K MoE 时间直接从 394.5 ms 到 85.8 ms。</li>
+<li>解码精度可以白拿：带宽受限时寄存器内反量化不占时间，W4A16 解码相对 L2 误差 0.265% 几乎无损。</li>
+<li>ZenMargin 双肢残差是 FP4 激活量化的廉价补丁：不加权重与累加寄存器，误差压到原来的约十分之一。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
