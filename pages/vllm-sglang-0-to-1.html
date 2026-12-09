@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>vLLM与SGLang从零到一：一个请求穿过三大推理引擎的全过程 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>vLLM与SGLang从零到一：一个请求穿过三大推理引擎的全过程</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/i/article/2130390503439151104">https://x.com/i/article/2130390503439151104</a></div>
+<h1>vLLM与SGLang从零到一：一个请求穿过三大推理引擎的全过程（4⭐，No.215）</h1>
+<ul>
+<li>原文：vLLM &amp; SGLang 0 to 1，heman10x，X Article</li>
+<li>原文链接：https://x.com/i/article/2130390503439151104（帖子：https://x.com/heman10x/status/2130403663437049996）</li>
+<li>收藏日期：2026-12-09</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）</li>
+</ul>
+<h2>一句话要点</h2>
+<p>一个请求从 8000 端口出发，要穿过 vLLM、SGLang 与 TensorRT-LLM 的启动、调度、缓存与 GPU 执行：普通 PyTorch 服务在 30 个用户时就因 KV 缓存碎片耗尽显存，vLLM 用 PagedAttention 把 KV 缓存切成 16 个 token 的固定块、把浪费压到 4% 以下，SGLang 用 RadixAttention 把已算过的前缀留在 CPU 基数树里复用（Chatbot Arena 真实命中率 74.1%），TensorRT-LLM 则从 15 到 30 分钟的静态编译转向原生 PyTorch 循环加 NVFP4 与 EAGLE-3；选引擎看提示词重复率与硬件锁定程度，而不是峰值数字。</p>
+<h2>为什么值得读</h2>
+<p>招聘启事里几乎都写着“具备 vLLM、SGLang 或 TensorRT-LLM 的生产经验”，但几乎没人讲清楚一个普通的 HTTP 提示词打到 8000 端口之后到底发生了什么。这篇以一个具体请求为主线——Maya 发给单 GPU 编码助手的一条消息，1,200 个 token 的系统提示词与工具 schema，加一张截图，问移动端结账按钮为什么重叠——把三个引擎的启动、调度、缓存与 GPU 执行完整走了一遍，五个层次、六跳路径，每一步都对着真实代码位置讲。</p>
+<p>这篇的另一层价值在时间点上：2024 到 2026 年间，三个单节点引擎互相抄了对方最强的想法，基线清单已经趋同，vLLM 有了前缀缓存，SGLang 有了重叠调度，TensorRT-LLM 删掉了静态编译。旧的对比文章大多已经过时，选型依据变成了两条硬约束——提示词在请求之间重复多少、要多厂商可移植性还是纯 NVIDIA 的最大吞吐量。文中还从读代码里挖出四个真实生产缺陷，定位到具体文件行号，包括一个多模态编码器缓存固定泄漏和 sgl-router 丢多租户隔离键的问题。</p>
+<p>适合做 LLM serving、部署推理服务、准备系统设计面试的人读；对只想调 API 的读者来说，这篇偏底层，但“一个请求穿过五层”这张蓝图本身就是读三个引擎源码的地图。</p>
+<h2>核心结论</h2>
+<ul>
+<li>普通 PyTorch 服务 30 个用户就卡死：早期引擎在生成第一个词之前就为每个请求按最坏最大长度预留一段连续显存缓冲区；vLLM 论文（SOSP 2023）的 trace 里，三处泄漏——预留槽位、内部碎片、外部碎片——浪费了 60% 到 80% 的 KV 缓存显存，只有 20.4% 到 38.2% 的 KV 显存存着真实的 token 状态。</li>
+<li>PagedAttention：vLLM 把操作系统 1962 年 Atlas 机的分页思想搬到注意力上，KV 缓存切成 16 个 token 的固定块，用块表跟踪，物理显存不再需要连续；平均浪费不到 4%，外部碎片降到零；写时复制让并行答案共享提示词的显存，省 16.2% 到 30.5% 的 KV 显存，束搜索省 44.3% 到 66.3%。代价是核函数比 FasterTransformer 的连续注意力慢 20% 到 26%，但多装用户很容易压过这点代价：OPT-13B 上比 Orca 多装 2.2 倍并发请求（比 Orca Max 多 4.3 倍），ShareGPT 上请求率比 Orca 高 1.7 倍到 2.7 倍，比 FasterTransformer 最高高 22 倍。</li>
+<li>RadixAttention：SGLang 把已完成的 KV 缓存留在 CPU 基数树里，边存一整段 token ID，分叉时拆边，无人引用的叶子按最近最少使用驱逐；Maya、Rohan 共享 1,200 个 token 系统提示词时 GPU 上一个字节都不用复制，Acme 的私有 cache_salt 标签则保证租户隔离。100 条互不相关的 ShareGPT 请求跑 74.3 秒，树管理只占 0.2 秒，开销不到 0.3%。缓存感知调度（最长前缀优先）在线达到理论最高命中率的 96%；前跳解码把确定性 JSON 标点一步跳过，JSON 基准吞吐量提升 1.6 倍。Chatbot Arena 一个月真实流量里，Vicuna-33B 缓存命中率 74.1%（首 token 延迟降低 1.7 倍），LLaVA-NeXT-34B 为 52.4%。</li>
+<li>重叠调度器：GPU 解码步只要 5 到 15 毫秒，标准同步循环里 CPU 用 Python 更新队列、走基数树要花 3 到 5 毫秒，这段时间 GPU 完全空闲，浪费掉一张 30,000 美元芯片多达三分之一的时间；SGLang v0.4 的零开销重叠调度器让 CPU 提前一批准备，吞吐量大约提升 1.1 倍，vLLM V1 出于同样原因采用异步多步与重叠批执行。</li>
+<li>TensorRT-LLM：第一代是提前编译的 C++ 编译器，每个配置编译引擎要 15 到 30 分钟，每个 .engine 文件固定一种 GPU 架构、一种张量并行规模、一种精度与最大序列长度；2025 到 2026 年（1.0 到 1.3 版）转向 PyExecutor 驱动的原生 PyTorch 后端，1.3 版删除旧版 trtllm-build，直接对 Hugging Face 检查点启动 trtllm-serve。保留的两项硬件绑定能力是原生 Blackwell NVFP4 量化（E2M1，每权重约 4.5 个有效位，70B 模型从 FP16 的约 140 GB 压到约 40 GB，峰值稠密算力比 FP8 翻倍）与紧密集成 EAGLE-3 推测解码（低批次解码延迟降低 2 倍到 3 倍）；代价是只跑 NVIDIA GPU，首日可用模型比 vLLM 的 500 多个支持架构少。</li>
+<li>一个请求穿过五层蓝图、六跳路径：前端与分词器、连续批调度器、KV 缓存管理、模型运行器与 GPU 运行时、集群路由器；vLLM V1 与 SGLang 都把 HTTP 解析、分词与文本流式处理移到独立操作系统进程里，经 ZeroMQ 连接，避开 Python 全局解释器锁。启动时先定容 KV 缓存池（vLLM 默认按整张 GPU 的 0.9 封顶、SGLang 约 0.8 到 0.9、TensorRT-LLM 取权重之后空闲显存的 0.9），再录制 CUDA Graph（vLLM 用 torch.compile 分段图、SGLang 用可断点图、TensorRT-LLM 预录固定批量清单）。</li>
+<li>五块拼图怎么拼：vLLM 是通用默认选择，SGLang 为重复提示词与 Agent 循环而生，TensorRT-LLM 专为纯 NVIDIA 机群；单节点到顶之后，NVIDIA Dynamo、llm-d、sgl-router 在多节点集群间按 KV 前缀局部性路由，并把预填充与解码拆到不同 GPU 池；NVIDIA NIM 只是把底层引擎打包成企业容器的外壳，不是独立的运行时。</li>
+<li>多模态与四个真实缺陷：图片要先经视觉编码器变成 embedding 再进语言模型，vLLM 用编码器缓存按图片内容哈希复用 embedding，但官方文档明确警告不校验客户端提供的图片 ID 与图片字节是否相符，多租户下可被猜到 ID 读到他人缓存，须用 --allowed-media-domains 与 VLLM_MEDIA_URL_ALLOW_REDIRECTS=0 隔离。四个缺陷是：多模态编码器缓存固定泄漏（等待请求 token 预算降到 0 时重排队忘了释放固定；Whisper 与 BART 的 free() 会把 1,000 个槽位的空闲计数器推到 1,600，修复须加保护）；CPU KV 卸载驱逐搁置子分支（修复后 16 个所有者共享提示词上所有者扫描从 16 次降到 1 次，保持线性 O(N)）；二次方流式工具调用解析（MiniMax M2 上 O(K²) 降到 O(K)）；SGLang Rust 网关 /v1/messages 路由丢了 cache_salt（/v1/responses 一直保留着它）。</li>
+<li>2023 到 2026 年的演进：vLLM V1（2025 年 1 月 alpha）吞吐量比 V0 最高高 1.7 倍；SGLang 长成横跨 40 多万张 GPU 的生产运行时，创始团队分拆 RadixArk（1 亿美元种子轮、4 亿美元估值），加了 HiCache 三层存储，成 DeepSeek-V3 与 DeepSeek-R1 的早期标准；TensorRT-LLM 1.0 把 PyExecutor 提为默认，1.3 删除旧后端；Hugging Face TGI 2025 年底进入维护模式，2026 年 3 月 21 日归档为只读；单节点趋同之后最大的架构变化上移到集群层，即预填充-解码（PD）分离。</li>
+<li>业界怎么选：LinkedIn 在 50 多个生成式 AI 产品上用 vLLM，每秒处理数千次查询，TPS 大约提升 10%、P95 延迟低于 600 毫秒、省出 60 多张 GPU；xAI 为 Grok、Cursor 为低延迟编码辅助、LMSYS Chatbot Arena、DeepSeek 自第一天起用 SGLang；Baseten 把 TensorRT-LLM 与 vLLM、SGLang 一起跑，大规模 LLM 端点上延迟最多降低 38%。经验法则：前缀重叠大约 60% 以上时，首 token 时间主要由前缀缓存命中率与缓存感知路由决定，选 SGLang；提示词独一无二、跑 NVIDIA Hopper 或 Blackwell 时，TensorRT-LLM 的手调核函数、NVFP4 与 EAGLE-3 有优势；模型换得勤、要多厂商可移植性时选 vLLM。</li>
+<li>五条规则与部署前五项检查：把 KV 缓存切成固定大小的页；已完成的 KV 前缀留在 CPU 基数树里；GPU 计算时 CPU 提前一批调度；HTTP、分词与流式处理隔在 ZMQ 套接字后面；单节点引擎按前缀重叠与硬件锁定选，到顶之后再加 KV 感知的分离式路由。部署前先量真实流量的前缀重叠度、验 cache_salt 穿过每个网关、量图片在多轮里重复出现的频率并锁域名白名单、对齐 CPU 单步开销与 GPU 单步时间；1 到 8 张 GPU 上别过早搬到 PD 分离池，共享 GPU 的分块预填充更简单、更便宜。</li>
+</ul>
+<h2>分节要点</h2>
+<p><strong>01 普通 PyTorch 服务为什么 30 个用户就卡死</strong>：本地单用户跑模型很直接——预填充填满 KV 缓存，再逐个 token 解码；GPU 数学核函数要求张量处在一段连续显存里，早期引擎（FasterTransformer、Orca）为每个请求按最坏最大长度提前预留；酒店经理的比喻——不知道客人会买多少行李箱，于是每人预留整整一翼 20 间房；vLLM 论文把浪费分成预留槽位、内部碎片（2,048 个槽位只用 410 个，1,638 个空着）、外部碎片三类；挪动 KV 张量回收空隙也走不通，每步复制几 GB 占用的是解码读权重同样需要的显存带宽。</p>
+<p><strong>02 vLLM 与 PagedAttention：给 GPU 用上虚拟内存</strong>：1962 年 Atlas 机的分页思想——物理内存切成固定页，页表把逻辑页号翻译成散落的物理槽位；Maya 的 7 个 token 片段走一遍块表（逻辑块 0 对应物理块 7、逻辑块 1 对应物理块 1），解码时零新增分配或按需取新块；写时复制（fork() 同款机制）让并行答案 A1、A2 共享物理块，只在写入分叉时复制 3 个已有 token；分块公式：拿当前 token 与过去每个含 B 个 token（默认 16）的块打分，在所有块上归一化再加权求和，数学答案与普通注意力完全一样；块大小 16 是论文第 7.2 节在 8 到 256 之间测出的权衡点；50 个并发用户生成长回复仍能占满所有物理块时，vLLM 用全有或全无的驱逐规则抢占最新到达的请求；同一张中央块表在张量并行跨多卡时向每个 GPU 工作进程广播相同的物理块 ID。</p>
+<p><strong>03 SGLang 与 RadixAttention：共享前缀不再重算</strong>：SGLang 发表于 NeurIPS 2024，多轮对话、编码 Agent、思维树推理里每条新提示词的 50% 到 99% 在几秒前就处理过；基数树每条边存一整段 token ID，映射到 GPU 显存里的分页 KV 张量；Maya 第 2 轮复用全部 1,400 个已缓存 token 只算新增 180 个，Rohan 在第 1,201 个 token 处分叉、边被拆成共享父节点加两个分支，Acme 的 cache_salt 隔离时先驱逐 ref 等于 0 的叶子；前端语言的 fork() 原语让并行分支共享前缀只插入缓存一次；vLLM V1 的自动前缀缓存（APC）用扁平哈希表、O(1) 查找，但只在完整 16 个 token 块边界上匹配（共享 41 个 token 时复用前 32 个）；SGLang 的 page_size 大于 1 时前缀命中按 page_size 倍数取整。</p>
+<p><strong>04 TensorRT-LLM：从僵硬编译器到原生 PyTorch 速度</strong>：第一代 trtllm-build 把层归一化与矩阵乘法融合成单个 CUDA 核函数，写出冻结的 .engine 二进制；新开放权重模型周中发布时常要写定制 C++ 插件、从头重建；1.0 到 1.3 版保留手调 CUDA 核函数、CUDA Graph 与低精度支持，改用 PyExecutor 驱动的原生 PyTorch 后端（tensorrt_llm._torch），直接对 Hugging Face 检查点启动 trtllm-serve；底层五个组件与 vLLM、SGLang 眼熟：请求队列、调度器、分页 KVCacheManager（支持基数树块复用与基于优先级的驱逐）、ModelEngine、采样器。</p>
+<p><strong>05 追踪一个请求：穿过 vLLM V1、SGLang 与 TensorRT-LLM</strong>：五层蓝图——前端与分词器、连续批调度器、KV 缓存管理、模型运行器与 GPU 运行时、集群路由器；三个 GPU 术语：融合注意力（FlashAttention，全在片上 SRAM 里做完）、量化核函数（直接用 FP8 或 NVFP4 跑数学）、CUDA Graph（启动时录一串命令、CPU 一次调用重放）；启动两步——KV 缓存池定容（80 GB GPU、40 GB 权重时三家算法不同）与 CUDA Graph 录制（形状固定与提示词长度可变的冲突，三家处理方式不同）；六跳——请求进入并分词、穿过 ZeroMQ 进程墙、调度批次并检查前缀缓存、GPU 前向传播与采样、流式回传文本；vLLM 的可选 Rust 前端（VLLM_USE_RUST_FRONTEND=1）、SGLang 的 sgl-router 与 DetokenizerManager（多字节 UTF-8 字符可能横跨几个 token，增量组装要隔离出来）。</p>
+<p><strong>06 多模态输入与真实缺陷</strong>：screenshot.png 要多走两步——CPU 上解码图片、按补丁调整大小或切块并插入占位图片 token，GPU 上 ViT 把像素补丁变成稠密向量（比如一张截图对应 576 个 embedding）；每轮重编码相同像素浪费 GPU 算力，vLLM 用编码器缓存按图片内容哈希复用 embedding，也可传自己稳定的图片 ID（multi_modal_uuids）跳过重哈希；缺陷 1 是固定泄漏——第 2 轮 token 预算降到 0 时重排队忘了释放固定，修复要跳过编码器解码器模型与不匹配的请求，并加共享所有者测试；另外三个缺陷是 CPU KV 卸载驱逐搁置子分支、二次方流式工具调用解析、SGLang Rust 网关丢多租户隔离键。</p>
+<p><strong>07 2023 到 2026：推理栈的演进</strong>：vLLM V1 带来多进程 ZMQ 隔离、默认开启统一分块预填充、低开销块哈希前缀缓存与可插拔 KV 连接器（NixlConnector、LMCache、实验性 HiSparseConnector），治理上归入中立的 PyTorch 基金会；SGLang 2025 年 3 月加入 PyTorch 社区，加了 HiCache（GPU HBM L1、固定 CPU 内存 L2、远程存储 L3），用 MLA 与 DeepEP 服务 DeepSeek-V3/R1 这类大型 MoE；TensorRT-LLM 从此专注 Blackwell NVFP4 核函数、EAGLE-3 推测与 NVIDIA NIM；周围整合——llama.cpp（加 Ollama、LM Studio）是本地笔记本与 Apple Silicon 的标准，不是为 100 并发的数据中心 GPU 服务而生，Modular MAX 与 LMDeploy 仍是专门化替代品；PD 分离——预填充计算密集、解码显存带宽密集，拆到不同 GPU 池、KV 张量经高速互联流式传输，顶层三个编排器是 NVIDIA Dynamo、llm-d（Kubernetes 原生 CNCF 沙箱项目）、sgl-router。</p>
+<p><strong>08 业界怎么选：部署与系统权衡</strong>：选型按两条硬约束——提示词重复多少、要多厂商可移植性还是纯 NVIDIA 最大吞吐量；公开部署沿着这两条线分开（LinkedIn、Snowflake、Cloudflare、Roblox、红帽用 vLLM；xAI、Cursor、LMSYS、DeepSeek 用 SGLang；Baseten、NVIDIA NIM、Azure、CoreWeave、Oracle Cloud 用 TensorRT-LLM）；按工作负载快速选引擎——vLLM V1 起步、SGLang 适合前缀密集与 MoE、TensorRT-LLM 1.x 适合大型稳定纯 NVIDIA 机群、llama.cpp/Ollama 适合本地、别在已归档的 TGI 上启动新部署；并排启动命令——三家在不同 flag 名字下暴露同样的三个生产旋钮（张量并行宽度、最大序列长度、GPU 显存比例），以 4 卡 72B 模型为例逐一对照；六项系统权衡——多节点并行、自动扩缩下的冷启动速度、多层显存复用、P99 尾延迟、硬件可移植性与日常运营成本（vLLM 的广度代价是 K8s 自动扩缩重复 torch.compile 预热、深层抽象后的模型专属边缘情况；SGLang 的快速发版节奏带来网关适配器落后的运营风险）。</p>
+<p><strong>09 五条规则与部署前五项检查</strong>：五条机制——分页、前缀树、重叠调度、进程隔离、按前缀重叠与硬件锁定选引擎再加 KV 感知路由；五项检查——量前缀重叠度并确认前缀缓存已开启、验 cache_salt 穿过每个 HTTP 网关与协议适配器、量图片重复频率并设域名白名单且绝不信任未经校验的 multi_modal_uuids、对齐 CPU 单步开销与 GPU 单步时间、1 到 8 张 GPU 上别过早 PD 分离；读代码的入口——vLLM 的调度器（scheduler.py:1512）看 num_new_tokens == 0 时的编码器缓存释放逻辑，SGLang 的基数缓存（radix_cache.py:450）读 match_prefix 的 docstring；下次端点在负载下变慢时，先问每个提示词有多少内容在被重复计算、GPU 在等 Python 等了多久。</p>
+<h2>局限</h2>
+<ul>
+<li>核心数字多引自各引擎论文与官方基准（vLLM SOSP 2023、SGLang NeurIPS 2024、NVIDIA 公布的评测），作者未自己复测；不同版本、不同硬件、不同对照基线下的数字不可直接比较，文中多处注明了版本（如 vLLM v0.2.5 对照），读的时候要对着版本看。</li>
+<li>以单请求追踪为主线，集群层（Dynamo、llm-d、PD 分离、NIXL KV 传输）只讲了架构与选型，未深入 KV 传输细节、故障恢复与跨节点调度策略。</li>
+<li>四个真实缺陷的定位基于读代码（给出文件行号），修复只讲了思路与关键保护，未贴完整补丁；多模态部分只覆盖 vLLM 的编码器缓存，SGLang 的多模态路径未展开。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>五层蓝图读代码法：先忽略模型定义与原始 CUDA 文件，把任何推理引擎看作前端与分词器、连续批调度器、KV 缓存管理、模型运行器与 GPU 运行时、集群路由器五层，再逐层对源码，真实推理仓库几十万行代码也能找准方向。</li>
+<li>选引擎的两条硬约束：提示词重复率（前缀重叠大约 60% 以上走 SGLang 的 RadixAttention 与缓存感知路由）与硬件锁定（纯 NVIDIA、提示词独一无二走 TensorRT-LLM 的 NVFP4 与 EAGLE-3；模型换得勤、要多厂商可移植性走 vLLM）。</li>
+<li>部署前五项检查清单：量前缀重叠度、验 cache_salt 穿过每个网关、量图片重复频率并锁域名白名单、对齐 CPU 单步开销与 GPU 单步时间、1 到 8 张 GPU 上别过早 PD 分离；以及文末给出的两个读代码入口（vLLM scheduler.py:1512、SGLang radix_cache.py:450）。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
