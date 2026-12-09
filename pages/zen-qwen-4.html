@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZenQwen-4：一条命令接进原生 SGLang，Qwen4 首 token 时间快 25–31% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>ZenQwen-4：一条命令接进原生 SGLang，Qwen4 首 token 时间快 25–31%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://zencompute.dev/blog/zen-qwen-4">https://zencompute.dev/blog/zen-qwen-4</a></div>
+<h1>ZenQwen-4：一条命令接进原生 SGLang，Qwen4 首 token 时间快 25–31%（4⭐，No.216）</h1>
+<ul>
+<li>原文：One command to run Qwen4 faster on stock SGLang，NoaX、lucid，ZenCompute 博客</li>
+<li>原文链接：https://zencompute.dev/blog/zen-qwen-4</li>
+<li>收藏日期：2026-12-09</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）</li>
+</ul>
+<h2>一句话要点</h2>
+<p>ZenQwen-4 把 ZenQSA 与 ZenMoE 两个内核包进一个 CLI，在导入时挂进原生 SGLang，不改 SGLang 一行代码、不 fork、不复制权重、不额外占用显存：单张 32 GB RTX 5090 上，Qwen4-35B-A3B-NVFP4 的 32K 首 token 时间从 1,682.2 ms 降到 1,196.8 ms，128K 从 7,017.5 ms 降到 5,256.2 ms，模型显存保持 23.47 GB，140K 上下文窗口完整保留。</p>
+<h2>为什么值得读</h2>
+<p>这篇是 ZenCompute 三篇的收口：前面 ZenQSA 与 ZenMoE 各解决了一个核，这篇解决的是“怎么把两个核交到用户手里”。答案不是让用户同时打两个补丁，而是包成一个命令，在导入时挂进原生 SGLang 安装——不 fork、不改 SGLang、不复制 CUDA 代码。挂钩的写法本身值得读：sglang.launch_server 拉起独立工作进程，直接给启动器打补丁够不到干活的进程，ZenQwen-4 用 os.execvpe 交棒、sitecustomize 加 sys.meta_path 查找器，在每个子进程里只盯住两个模块做导入后激活，inspect、pickle 与 torch 看到的仍是原生模块元数据。更值得读的是它把“为什么两个核都要有”算清楚了：只加 ZenQSA，32K 首 token 只快 8.9%；两个核一起上才拿到 28.5% 的 GPU 时间削减——单核的天花板是阿姆达尔定律，不是核本身不够快。数字给得全：8K/32K/64K/128K 四档首 token、bs=1 解码、三个预设的精度对照（大海捞针 13/13、完整 GSM8K 94.31% 对原生 93.78%），还有 32 GB 显卡上装下 140K 上下文的整套启动默认值。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>两个核打包成一个命令。</strong> ZenQwen-4 面向 RadixArk/Qwen4-35B-A3B-NVFP4，内置 ZenQSA（稀疏注意力预填充）与 ZenMoE（MoE 层）两个 SM120 内核，两者都已向 SGLang 上游提交；与其让用户同时打两个补丁，ZenQwen-4 把两者包进一个 CLI，在导入时挂进原生 qwen4 分支的 SGLang 安装，不 fork，不复制 CUDA 代码。</li>
+<li><strong>只加一个核会撞上阿姆达尔定律。</strong> 原生 SGLang 的 32K 提示画像：1,664 ms GPU 时间里 MoE 层占 394.5 ms、QSA 稀疏注意力占 251.8 ms，剩下约 1,000 ms 在稠密 GEMM、GDN 层与归一化里，两个内核都碰不到。只加 ZenQSA，QSA 时间从 252 ms 压到 99 ms，32K 首 token 只快 8.9%；再加上 ZenMoE，MoE 时间从 395 ms 降到 86 ms，GPU 总时间降到 1,190 ms（快 28.5%）。</li>
+<li><strong>预填充与解码各走各的核。</strong> SGLang 在 SM120 上的原生 MoE 后端逼出两难：Marlin（W4A16）解码好，但 32K 预填充 MoE 层要花 394.5 ms；FlashInfer CUTLASS NVFP4 后端加快预填充，bs=1 解码却慢 8.2–9.1%。ZenMoE 按 token 数 T 分流，共用同一份权重张量：T&gt;16 预填充走融合 NVFP4 分组 GEMM（激活 4 位量化在计算中实时完成，SwiGLU 与重向量化融进 GEMM1），T≤16 解码走寄存器内精确 W4A16。注意力同样分流：预填充走 ZenQSA，解码留在上游 SGLang 原生 FP4 QSA 解码核上；两条注意力路径读同一份 fp4_e4m3_block16 KV 缓存，两条 MoE 路径读同一份规范 FlashInfer CUTLASS NVFP4 权重，不重排复制，不额外占显存。</li>
+<li><strong>不改 SGLang，导入时挂钩。</strong> sglang.launch_server 会拉起独立的调度器与张量并行工作进程，直接给启动器打补丁够不到真正干活的工作进程；zen-qwen4 serve 先准备好环境，再用 os.execvpe 交棒。分三步：父进程里预热扩展（一次建好或加载 ZenQSA 与 ZenMoE 的 CUDA 扩展，工作进程就不会在 CUDA 图捕获期间抢编译）；注入 sitecustomize（把 zen_qwen4/_bootstrap 加到 PYTHONPATH 前面，设置 ZEN_QWEN4_ACTIVE=1，Python 在每个子进程里加载该文件，再往 sys.meta_path 里加一个查找器）；挂钩两个导入（查找器只盯住 qwen_sparse_attn_backend 与 flashinfer_cutlass MoE 运行器两个模块，每个原生模块照常加载，加载完成后再激活对应的内核）。包装器在执行前恢复原始模块加载器，inspect、pickle 与 torch 看到的仍是原生模块元数据，这一点已在全新子进程测试里验证过。</li>
+<li><strong>分发逻辑自动适配 SGLang 版本。</strong> 如果 sglang.srt.environ.envs 已暴露上游标志位（SGLANG_QSA_FP4_KV_SM120_PREFILL、SGLANG_SM120_NVFP4_MOE_ZEN），挂钩只设置标志位；否则调用 zen_qsa.patch_sglang() 与 zen_moe.patch_sglang()。想给本地检出打补丁，跑 zen-qwen4 apply /path/to/sglang。启动器选 flashinfer_cutlass 做 MoE 后端（权重按规范 NVFP4 排布加载），并套用 32 GB 显卡默认值，-- 之后传的任何标志都能覆盖默认值。</li>
+<li><strong>32 GB 显存里装下 140K 上下文。</strong> 在 32 GB 显卡上，复制权重或开临时缓冲会直接吃掉 KV 缓存容量：ZenMoE 原地操作 CUTLASS 加载的规范 NVFP4 张量，不另存一份 W4A16 权重；ZenQSA 直接读 fp4_e4m3_block16 KV 池，跳过原生 SGLang 的临时 BF16 解包缓冲。模型显存因此在全部 ZenQwen-4 预设下都保持 23.47 GB（与原生 CUTLASS 一致；Marlin 是 23.37 GB）。实测全部用启动器的 32 GB 默认标志：--ple-offload-embedding、--mem-fraction-static 0.86、--context-length 140000、--max-total-tokens 140000、--chunked-prefill-size 8192，以及 --cuda-graph-backend-prefill disabled。</li>
+<li><strong>实测（单张 RTX 5090，原生 sgl-project/sglang:qwen4 87c7111d，基线是同一构建、QSA 关闭、Marlin MoE）。</strong> 首 token：8K 416.7 → 289.8 ms（1.44×），32K 1,682.2 → 1,196.8 ms（1.41×），64K 3,410.3 → 2,467.5 ms（1.38×），128K 7,017.5 → 5,256.2 ms（1.34×）；bs=1 解码 @2K 185.2 → 194.6 token/秒（fast 档），@128K 176.2 → 187.6 token/秒；解码在 fast 档从 2K 到 128K 保持 5.14–5.33 ms/token，高于 Marlin 与 CUTLASS（2K 上下文 171.2 token/秒）。精度在全部预设下都保持：大海捞针 32K、64K、128K 共 13/13 全过；完整 GSM8K（1,319 道题）fast 档 94.31%、precision 档 93.93%，原生 SGLang 是 93.78%。</li>
+<li><strong>三个预设用少量预填充速度换精度。</strong> fast（默认）：ZenQSA Exact-V + ZenMoE 模式 1（动态 4 位激活），32K 首 token 1,209.4 ms；max：ZenQSA FP8-PV + 模式 1，32K 首 token 1,196.8 ms；precision：ZenQSA Exact-V + 模式 2（ZenMargin 双肢激活），32K 首 token 1,276.4 ms。Exact-V 与 FP8-PV 是 ZenQSA 的两种值侧模式，FP8-PV 优先速度，Exact-V 把误差压到最小；两个内核的内部细节见 ZenQSA 与 ZenMoE 两篇。</li>
+<li><strong>快速上手。</strong> 需要 SM120/SM121 显卡（RTX 5090 或 RTX PRO 6000 Blackwell）、CUDA 12.8+、PyTorch 2.4+，以及 qwen4 分支的 SGLang。pip install git+https://github.com/ZenCompute/ZenQwen-4.git（同时装 zen-qsa 与 zen-moe）；zen-qwen4 doctor 检查 GPU、CUDA、SGLang 与上游 PR 可用性；zen-qwen4 serve RadixArk/Qwen4-35B-A3B-NVFP4 -- --port 30000（fast），--preset max 切最大预填充；zen-qwen4 bench 测指定长度。serve --dry-run 只检查解析出的环境与 sglang.launch_server 命令，不启动服务；--no-rtx5090-defaults 在其他显卡上去掉 32 GB 默认值；--preset baseline（QSA 关闭、Marlin）用于逐项对照的 A/B 实测。</li>
+<li><strong>局限写在正文里。</strong> 只覆盖一个技术栈：内核面向 SM120/SM121，默认值按 32 GB RTX 5090 上的 Qwen4-35B-A3B-NVFP4 调校。依赖模块路径：运行时挂钩盯住 SGLang qwen4 分支里的两个模块路径，路径变了，zen-qwen4 doctor 会报警。剩下的部分没加速：32K 上下文里约 1,000 ms 的稠密 GEMM、GDN 与归一化工作仍未动，单靠这两个内核，进一步压预填充的空间有限。等两个内核合入 SGLang 上游，ZenQwen-4 会无缝从运行时补丁切换到原生标志位，同一个 CLI，零迁移。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>为什么两个内核都要有</h3>
+<p>ZenQwen-4 把 ZenQSA（稀疏注意力预填充）与 ZenMoE（MoE 层）包进一个 CLI，在导入时挂进原生 qwen4 分支的 SGLang 安装，不 fork，不复制 CUDA 代码。单张 32 GB RTX 5090 上，32K 首 token 从 1.68 秒降到 1.20 秒，128K 从 7.02 秒降到 5.26 秒，模型显存保持 23.47 GB，140K 上下文窗口完整保留。32K 画像是论证核心：原生 1,664 ms GPU 时间里 MoE 占 394.5 ms、QSA 占 251.8 ms、其余约 1,000 ms 两个核都碰不到；只加 ZenQSA 只快 8.9%，两个核一起上 GPU 总时间降到 1,190 ms（快 28.5%）。</p>
+<h3>预填充与解码各走各的核</h3>
+<p>两个阶段撞上相反的硬件瓶颈：8,192 个 token 的预填充块用稠密计算把专家算力打满，单 token 解码则是纯显存带宽。原生后端两难：Marlin 解码好、32K 预填充 MoE 层 394.5 ms；CUTLASS NVFP4 预填充快、bs=1 解码慢 8.2–9.1%。ZenMoE 按 token 数 T 分流共用同一份权重：T&gt;16 融合 NVFP4 分组 GEMM，T≤16 寄存器内精确 W4A16；注意力同样分流，预填充走 ZenQSA，解码走上游原生 FP4 QSA 核，两条路各读同一份 KV 缓存与同一份权重，不重排复制，不额外占显存。</p>
+<h3>不改 SGLang，导入时挂钩</h3>
+<p>sglang.launch_server 拉起独立工作进程，给启动器打补丁够不到干活的进程，所以 zen-qwen4 serve 先准备环境再用 os.execvpe 交棒：父进程预热 CUDA 扩展（避开 CUDA 图捕获期间抢编译）、注入 sitecustomize（PYTHONPATH 前置 zen_qwen4/_bootstrap，ZEN_QWEN4_ACTIVE=1，每个子进程加载后往 sys.meta_path 加查找器）、查找器只盯 qwen_sparse_attn_backend 与 flashinfer_cutlass MoE 运行器两个模块，加载完成后再激活内核。包装器执行前恢复原始加载器，inspect、pickle、torch 看到的仍是原生模块元数据，全新子进程测试已验证。分发自动适配版本：有上游标志位就只设标志位，否则调 patch_sglang()；本地检出用 zen-qwen4 apply 打补丁。</p>
+<h3>32GB 显存里装下 140K 上下文</h3>
+<p>复制权重或开临时缓冲会直接吃 KV 缓存容量，本篇的解法是不复制：ZenMoE 原地操作 CUTLASS 加载的规范 NVFP4 张量，不另存 W4A16 权重；ZenQSA 直接读 fp4_e4m3_block16 KV 池，跳过原生临时 BF16 解包缓冲。模型显存全部预设下保持 23.47 GB（原生 CUTLASS 一致，Marlin 23.37 GB）。实测用启动器 32 GB 默认标志：--ple-offload-embedding、--mem-fraction-static 0.86、--context-length 140000、--max-total-tokens 140000、--chunked-prefill-size 8192、--cuda-graph-backend-prefill disabled。</p>
+<h3>实测</h3>
+<p>原生 sgl-project/sglang:qwen4（87c7111d），Qwen4-35B-A3B-NVFP4，单张 RTX 5090，基线同一构建、QSA 关闭、Marlin MoE。首 token 四档：8K 416.7→289.8 ms（1.44×）、32K 1,682.2→1,196.8 ms（1.41×）、64K 3,410.3→2,467.5 ms（1.38×）、128K 7,017.5→5,256.2 ms（1.34×）；bs=1 解码 @2K 185.2→194.6 token/秒、@128K 176.2→187.6 token/秒，fast 档 2K–128K 保持 5.14–5.33 ms/token，高于 Marlin 与 CUTLASS（2K 上下文 171.2 token/秒）。精度：大海捞针 32K/64K/128K 共 13/13 全过，完整 GSM8K fast 94.31%、precision 93.93%、原生 93.78%。三个预设：fast（Exact-V + 模式 1）32K 首 token 1,209.4 ms；max（FP8-PV + 模式 1）1,196.8 ms；precision（Exact-V + 模式 2 ZenMargin）1,276.4 ms。</p>
+<h3>快速上手</h3>
+<p>硬件与依赖：SM120/SM121 显卡（RTX 5090 或 RTX PRO 6000 Blackwell）、CUDA 12.8+、PyTorch 2.4+、qwen4 分支 SGLang。安装：pip install git+https://github.com/ZenCompute/ZenQwen-4.git（同时装 zen-qsa 与 zen-moe）。三条命令：zen-qwen4 doctor 自检、zen-qwen4 serve 起服务（--preset max 切最大预填充）、zen-qwen4 bench 测指定长度。--dry-run 只检查不启动；--no-rtx5090-defaults 去掉 32 GB 默认值；--preset baseline（QSA 关闭、Marlin）做 A/B 对照。</p>
+<h3>局限</h3>
+<p>三条都写在正文里：只覆盖一个技术栈（SM120/SM121 + Qwen4-35B-A3B-NVFP4 + qwen4 分支，默认值按 32 GB RTX 5090 调校）；依赖模块路径（挂钩盯住 qwen4 分支里的两个模块路径，路径变了 doctor 会报警）；剩下的部分没加速（32K 上下文约 1,000 ms 的稠密 GEMM、GDN 与归一化仍未动，单靠这两个核进一步压预填充的空间有限）。出路也写明了：等两个内核合入 SGLang 上游，同一个 CLI 无缝切到原生标志位，零迁移。</p>
+<h2>局限</h2>
+<ul>
+<li>只覆盖一个技术栈：SM120/SM121 显卡、Qwen4-35B-A3B-NVFP4、qwen4 分支 SGLang，默认值按 32 GB RTX 5090 调校；换模型或换卡要重新调校。</li>
+<li>依赖 SGLang 内部模块路径：运行时挂钩盯住 qwen4 分支里的两个模块路径，上游改名或重构会让挂钩失效（好在 doctor 会报警）。</li>
+<li>剩下的约 1,000 ms 没加速：32K 上下文里稠密 GEMM、GDN 与归一化占大头，两个核够不着，首 token 再往下压需要第三个核。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>导入时挂钩是给多进程服务打补丁的通用模式：启动器够不到工作进程时，用 sitecustomize + sys.meta_path 查找器在每个子进程里做导入后激活，执行前恢复原始加载器，外部工具看到的仍是原生模块。</li>
+<li>两个核的收益要用阿姆达尔定律先算账：只加 ZenQSA 只快 8.9%，先画像再决定第二个核值不值得做，比先写核再测端到端省事。</li>
+<li>不复制权重是不额外占显存的前提：两条 MoE 路径原地读同一份规范 NVFP4 张量、两条注意力路径读同一份 fp4_e4m3_block16 KV 池，23.47 GB 之外给 140K token 的 KV 缓存留出全部空间。</li>
+<li>三个预设是速度换精度的现成刻度：fast（Exact-V + 模式 1）、max（FP8-PV + 模式 1）、precision（Exact-V + 模式 2），32K 首 token 分别是 1,209.4、1,196.8、1,276.4 ms，照着抄就能在自己的负载上复现同一张取舍表。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
