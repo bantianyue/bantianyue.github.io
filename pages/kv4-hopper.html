@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>kv4-hopper：寄存器直通 WGMMA，把 Hopper 4 位 KV 解码从 19% 带宽拉到 67–75% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>kv4-hopper：寄存器直通 WGMMA，把 Hopper 4 位 KV 解码从 19% 带宽拉到 67–75%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://abrar-akhunji.vercel.app/blog/kv4-hopper-4bit-kv-cache-decoding-cuda-kernels/">https://abrar-akhunji.vercel.app/blog/kv4-hopper-4bit-kv-cache-decoding-cuda-kernels/</a></div>
+<h1>kv4-hopper：寄存器直通 WGMMA，把 Hopper 4 位 KV 解码从 19% 带宽拉到 67–75%（4⭐，No.212）</h1>
+<ul>
+<li>原文：kv4-hopper: Why 4-Bit KV Caches Stall on Hopper GPUs, and How Register-Direct WGMMA Fixes Them，The Neural Log，Abrar Akhunji</li>
+<li>原文链接：https://abrar-akhunji.vercel.app/blog/kv4-hopper-4bit-kv-cache-decoding-cuda-kernels/</li>
+<li>收藏日期：2026-12-09</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：kv4-hopper、NVFP4、KV 缓存、Hopper、H200、WGMMA、TMA、warp 特化、vLLM、Qwen2、Hadamard</li>
+</ul>
+<h2>一句话要点</h2>
+<p>在 Hopper GPU 上，4 位 KV 缓存不是更快、而是更慢：vLLM 里打开 NVFP4，H200 上的生成比 8 位慢 1.7 倍。kv4-hopper 用写时重排、操作数换位 WGMMA 与 TMA warp 特化，把带宽利用率从 10–20% 打回 67–75%，单卡 KV 容量扩 1.63 倍，推理精度不掉。</p>
+<h2>为什么值得读</h2>
+<p>这篇把“4 位 KV 在 Hopper 上为什么慢”算到了指令这一层，而不是停留在“解包开销大”的笼统说法：H200 每字节约 7 条指令的硬预算（33.45×10¹² inst/s ÷ 4.8 TB/s），NVFP4 每值 3.9 条；Triton 11.7、FlashInfer 8.3 条/值，超预算 2–3 倍，只用到 17–19% 带宽。解法三招各有明确的硬件对应关系——写时重排对应 wgmma A 操作数的寄存器布局、操作数换位对应 M=64 行维的零行浪费与 B 操作数必须来自共享内存、TMA warp 特化对应加载与计算重叠；每招都有数字收尾（67–75% 带宽、1.12–1.64 倍解码步加速、1.63 倍容量）。精度一节同样硬：Qwen3 上先旋转后去均值 KL 散度差 18 倍、Qwen2 的 Layer-0 key 均值来自 k_proj 偏置过 RoPE、MATH-500 五模型带置信区间与 p 值全表。局限也写得实在：只支持 GQA 1–8 头、d=128，预填充交 1.5%–7% 的税。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>指令发射墙是硬预算。</strong> H200 SXM：峰值 HBM3e 带宽 4.8 TB/s，峰值线程指令发射速率 132 SM × 4 warp 调度器 × 32 通道 × 1.98 GHz ≈ 33.45×10¹² inst/s；相除得约 6.97 指令/字节。NVFP4 每行 72 字节（64 B E2M1 码 + 8 B E4M3 缩放因子）、128 个值，跑满带宽的解码核每值不能超过 3.9 条指令。旧架构预算宽松得多：H100/A100 约 10 指令/字节，L40S 约 53 指令/字节。</li>
+<li><strong>现有核两种死法。</strong> NVBit 插桩（B=32、S=16K）：Triton NVFP4 11.7 条/值、17% 带宽、52% 发射利用率，瓶颈是指令预算 + 共享内存往返（每 tile 3–5 次）；FlashInfer NVFP4（vLLM）8.3 条/值、19% 带宽、40%，瓶颈是指令预算（IMAD/LOP3/PRMT）+ 串行化；BitDecoding INT4 3.6 条/值（不含自旋等待）、25% 带宽，38% 指令在屏障上自旋等待 + 4/64 M 行填充；kv4-hopper 约 3.8 条/值（含缩放因子）、67–75% 带宽，TMA 重叠下受 HBM3e 带宽限制。</li>
+<li><strong>屋顶线：解码注意力严格受内存限制。</strong> Llama-3.1-8B（32 查询头、8 KV 头、d=128、G=4）：BF16 每 KV 行 256 字节、约 1,024 FLOPs，运算强度 4.0 FLOPs/字节；NVFP4 每行 72 字节（V 再加 72 字节，每 token 对 144 字节），约 7.1 FLOPs/字节；硬件拐点 989 TFLOPS ÷ 4.8 TB/s ≈ 206 FLOPs/字节。即使 batch 128 仍严格内存受限。</li>
+<li><strong>三招之一：TMA 双缓冲 warp 特化。</strong> 9 个 warp（288 线程，<code>__launch_bounds__(NTHREADS, 2)</code>）：1 个生产者 warp 只发异步 TMA 批量复制，把分页 HBM 缓冲搬进两个 256 token 的共享内存阶段（mbarrier 守卫）；2 个计算 warpgroup（各 4 warp）分别拥有 token 0–127 与 128–255，阶段 s 上解包、驱动 wgmma 时生产者 warp 预取阶段 s+1；每 warpgroup 独立在线 softmax 状态（m、l、O），最后合并一次，再做 split-K 与 BF16 sink 合并。</li>
+<li><strong>三招之二：操作数换位。</strong> 标准映射把 GQA 组的 G 个查询头放进 wgmma.m64n8k16 的 M=64 行维，G=4/8 时 56–60 行是零，还逼 softmax 跟踪死行；且 wgmma 的操作数 B 必须来自共享内存，K/V 放 B 里就要先把解包值写回共享内存。转置成 Sᵀ = K·qᵀ、Oᵀ = Vᵀ·Pᵀ：K（64 token × 16 维）与 Vᵀ（64 维 × 16 token）变成操作数 A，解码后的 FP16 值对直接从寄存器进张量核、零共享内存写回；qᵀ 占 N=8 维（G=8 占满 8 列，G=4 只填 4 列）；每 warpgroup 只有 2 KB 概率块 Pᵀ 碰共享内存。</li>
+<li><strong>三招之三：写时缓存重排。</strong> store_fp4.cu 在缓存写入时就重排每个 K 行与每个 256 token 的 V 块，匹配 wgmma A 操作数的寄存器布局（每 quad 4 通道上的 R0–R3）。解码时每线程从共享内存直接拉连续 128 位向量：零 bank 冲突、零跨通道 <code>__shfl</code>；每个 32 位字里的四个 E2M1 对在 f16x2 寄存器低半与高半上位置相同。</li>
+<li><strong>无分支位放置。</strong> E2M1 码（符号 s、指数 e1 e0、尾数 m）放 FP16 的 11–9 位（符号在 15 位），精确值按 2⁻¹⁴ 缩放，次正规数 0.5 映射到 2⁻¹⁵；fA/fB/fC/fD 四个位掩码函数把一个 32 位字里的四个 E2M1 槽位放进四个 f16x2 寄存器；两个 E4M3 组缩放因子经 <code>cvt.rn.f16x2.e4m3x2</code> 转 f16x2、HMUL2 直接在寄存器里乘。<code>mov.b32 {l, l}</code> 模式让 ptxas 用原生 .H0_H0/.H1_H1 半操作数选择器编译成 HMUL2，省掉每次缩放的一条 PRMT；常数 2¹⁴ 因子与每张量 FP32 缩放因子折进最后的 score_mul/out_mul，每元素零成本。INT4 用 FP16 幻数构造（(w &amp; 0x000F000F) | 0x64006400 得 1024 + c），每值 0.625 条解包指令、总计 2.6 条/值（NVFP4 为 3.8 条）。</li>
+<li><strong>两个只在长上下文暴露的数值 bug。</strong> Hopper WGMMA 截断漂移（INT4）：张量核乘法之后再减 1024 幻数偏置，几千 token 上相对误差 2×10⁻²（Hopper FP16 张量核累加是截断、不是 IEEE 舍入到最近）；改成 wgmma 之前、每寄存器一次 HADD2 先减 1024，误差压到 1.3×10⁻⁴ 至 2.3×10⁻⁴。注意力汇点旁次正规数下溢：强汇点让几千个尾部 token 的权重小到 P 直接算出来会下溢成 FP16 次正规数或零；写回共享内存之前先把 P 乘 2¹⁰（P_SHIFT = 10.f），零运行时开销消除下溢。</li>
+<li><strong>核基准（H200 SXM）。</strong> 67–75% 峰值 HBM3e 带宽（B=32–128），比 FA2 FP8 快 1.4–2.3 倍、XQA FP8 快 1.24–2.05 倍、未合并的 FlashAttention-4 原生 FP8 快 1.12–1.49 倍。7 组形状表：1×16K 0.022 ms（1.24×）、1×128K 0.063 ms（1.93×）、4×32K 0.061 ms（2.05×）、16×128K 0.678 ms（1.94×）、32×16K 0.187 ms（1.37×）、64×16K 0.352 ms（1.75×）、128×16K 0.675 ms（1.47×）。64 token vLLM 分页块表几乎零代价（连续核速度的 0.99–1.035 倍）。</li>
+<li><strong>vLLM 服务。</strong> vLLM 0.33.0（<code>--kv-cache-dtype ultraquant_4bit</code>，完整精度配方）：Llama-3.1-8B 纯解码步在 batch 8 及以上比 FlashInfer FP8（XQA）快 1.12–1.64 倍，同样显存预算多装 1.63 倍 token（2,867,200 对 FP8 的 1,761,600）。严格 SLO 的真实请求流：Llama-3.1-8B 请求速率高 1.23–1.32 倍，Qwen3-32B 高 1.45–1.80 倍，Qwen2.5-72B 高 1.67–2.20 倍。代价：TTFT 慢 1.5%–6%（预填充主导 trace 最多 7%）。</li>
+<li><strong>vLLM 纯解码步延迟表（H200，Llama-3.1-8B，arXiv 表 6）。</strong> 1×32K：FP8 5.57、原生 NVFP4 6.42、kv4 5.31 ms；8×32K：10.25/15.69/8.06；32×16K：12.66/26.36/10.94；32×32K：20.42/47.8/16.43；64×16K：24.8/48.23/16.74；16×64K：26.9/47.59/16.35；128×8K：21.81/49.18/17.43。</li>
+<li><strong>四步精度配方。</strong> 静态逐通道 K 均值去除（K̃ = K − μ_K，每模型校准一次）；均值去除后的 key 做 Hadamard 旋转；每序列 4 个 BF16 sink token；Layer 0 留 BF16。Qwen3-8B-Base：只旋转不去均值，NVFP4 相对 BF16 的 KL 散度 0.210（困惑度 +1.38），比先去均值（KL 0.0114，困惑度 +0.041）差 18 倍——K 总能量约一半集中在一条共享的静态逐通道均值向量里，不减就旋转等于把离群尖峰抹进每个 16 元素 NVFP4 组；先减 μ_K 读时零成本（q·μ_K 在所有缓存位置上是常数）。</li>
+<li><strong>Qwen2 的 Layer-0 发现。</strong> Qwen2 家族（Qwen2.5-7B-Instruct、DeepSeek-R1-Distill-Qwen-7B）推理输出在 4 位与 FP8 KV 量化下都崩：Layer 0 的巨大 key 均值几乎完全来自模型的 k_proj 学习偏置向量过 RoPE，只凭权重就能解析算出。Layer 0 留 BF16，FP8 KV 精度完全恢复；再配 K 均值去除，4 位 KV 在重复 MATH-500 上稳住。</li>
+<li><strong>MATH-500 精度表（vLLM 0.33）。</strong> Qwen2.5-7B-Instruct：71.2 → 72.0（+0.8，95% CI [−1.6, +3.3]，p=0.49）；DeepSeek-R1-Distill-Qwen-7B：70.8 → 71.2（+0.4，[−2.0, +3.1]，p=0.71）；DeepSeek-R1-Distill-Llama-8B：67.7 → 67.7（+0.07，[−3.1, +3.3]，p=1.0）；Phi-4：75.3 → 74.1（−1.2，[−3.5, +1.1]，p=0.33）；Qwen3-32B（thinking on，16K）：90.0 → 90.3（+0.3，[−2.7, +3.2]，p=0.89）。Llama-3-8B-ProLong-512k-Instruct 上 450 组 RULER 式试验（32K–120K token）比 BF16 高 0.6 分，在逐轮数值噪声范围内。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>简化版总览</h3>
+<p>汽车装配线类比：8 位缓存是扣盖盒（传送带 85–90%）；Hopper 上朴素 4 位缓存是收缩膜盒（卡车多装 1.6 倍零件，但厂里没有自动拆包机、每颗小螺栓要 8–11 刀手工拆、拆完还要倒回 bin 再捡起来，传送带掉到 10–20%）；kv4-hopper 是仓库预先按工人左右手顺序排好零件、专人上料、两组工人直接从手掌里拆包上螺栓（67–75% 带宽、1.63 倍车位、零停顿）。大模型每生成一个新词都要把 KV 缓存读一遍，读记忆是最慢的一环；4 位压缩在 Blackwell 上生效（内置 4 位数学电路），Hopper 没有这种电路，先解包回 16 位才能算；vLLM 里开 NVFP4，H200 生成比 8 位慢 1.7 倍。根因是 H200 读内存太快（4.8 TB/s），每字节只有约 7 条指令预算，现有核光解包就烧 2–3 倍。三招：加载与数学分开、写时排好序、把数学表横过来；结果 4 位真正比 8 位快，单卡多装 1.63 倍对话历史。</p>
+<h3>vLLM 0.33 纯解码步延迟（H200，Llama-3.1-8B）</h3>
+<p>中位数 CUDA 图重放时间，每解码步毫秒数（越低越快），H200 SXM，源自 arXiv:2611.30027 表 6。7 组形状全表见核心结论；原生 NVFP4 在所有形状上都比 FP8 慢得多（32×32K：47.8 对 20.42 ms），kv4-hopper 在所有形状上最快。</p>
+<h3>技术拆解</h3>
+<p>压缩的承诺写在纸面上很直白：4 位解码应该快将近一倍、容量翻倍；Hopper 上在生产环境里破了。vLLM 0.33.0、H200、Llama-3.1-8B、batch 32、16K 上下文：BF16 解码注意力 0.495 ms，FP8 0.395 ms（XQA 0.255 ms），开 nvfp4 胀到 0.669 ms；内存占用降了，生成反而比 FP8 慢 1.7 倍。2026 年 11 月系统报告（arXiv:2611.30027）定位原因并建了 sm_90a 解码路径，在 vLLM 里同时恢复速度与推理精度。</p>
+<h3>Hopper 的指令发射墙</h3>
+<p>同样的量化逻辑在 A100/L40S 上加速、在 H200 上停转，答案在峰值指令发射速率与 HBM3e 带宽的比值里。Blackwell（sm_100a）有原生 4 位指令直接进张量核；Hopper（sm_90a）只支持 BF16/FP8 WGMMA，4 位元素必须先在软件寄存器里解包、移位、缩放。H200 上限：带宽 4.8 TB/s，发射速率 132×4×32×1.98 GHz ≈ 33.45×10¹² inst/s，相除得 6.97 指令/字节；NVFP4 每行 72 字节、128 个值，每值不能超过 3.9 条指令。旧架构预算宽松（H100/A100 约 10、L40S 约 53 指令/字节）。NVBit 插桩确认两种死法：Triton/FlashInfer 超预算 2–3 倍，BitDecoding 指令省但 38% 在屏障上自旋等待、M 维填充浪费 softmax。</p>
+<h3>屋顶线与 GQA 解码的张量形状几何</h3>
+<p>Llama-3.1-8B（32 查询头、8 KV 头、d=128、G=4）：BF16 每行 256 字节、约 1,024 FLOPs，强度 4.0 FLOPs/字节；NVFP4 每行 72 字节（V 再加 72 字节），约 7.1 FLOPs/字节；硬件拐点 989 TFLOPS ÷ 4.8 TB/s ≈ 206 FLOPs/字节。batch 128 仍严格内存受限，优化必须同时做到少传字节、少停顿、每字节少发指令。</p>
+<h3>kv4-hopper 的五部分架构</h3>
+<p>统一 sm_90a 骨架跨 NVFP4、MXFP4 与 INT4。流水线：HBM3e 分页池（64 token 页，写时预排：K/V 码 16 KB/阶段 + 缩放因子 2 KB/阶段）→ 生产者 warp 异步 TMA 批量复制（双缓冲 mbarrier）→ 共享内存 2 阶段 × 256 token → 两个计算 warpgroup（各 4 warp）并行：128 位 LDS 进寄存器、位掩码解包 E2M1→f16x2、<code>cvt.rn.f16x2.e4m3x2</code> + HMUL2、wgmma.m64n8k16（Sᵀ = K·qᵀ）、在线 softmax（P × 2¹⁰）、P′ 写共享内存（2 KB/warpgroup）、wgmma.m64n8k16（Oᵀ = Vᵀ·Pᵀ）→ 跨 warpgroup 在线 softmax 合并 + BF16 sink 合并。</p>
+<h3>1. TMA 双缓冲的 warp 特化</h3>
+<p>9 个 warp（288 线程）：1 个生产者 warp 只发异步 TMA 批量复制，搬进两个 256 token 共享内存阶段（mbarrier 守卫）；2 个计算 warpgroup 各拥有 token 0–127 与 128–255，阶段 s 上解包、驱动 wgmma 时生产者 warp 预取 s+1；每 warpgroup 独立在线 softmax 状态（m、l、O），最后合并一次，再做 split-K 与 BF16 sink 合并。</p>
+<h3>2. wgmma.m64n8k16 上的操作数换位</h3>
+<p>标准映射把 G 个查询头放进 M=64 行维，G=4/8 时 56–60 行是零，还逼 softmax 跟踪死行；操作数 B 必须来自共享内存，K/V 放 B 里就要先把解包值写回共享内存。转置成 Sᵀ = K·qᵀ、Oᵀ = Vᵀ·Pᵀ：K 与 Vᵀ 变成操作数 A，解码值直接从寄存器进张量核、零共享内存写回；qᵀ 占 N=8 维（G=8 占满，G=4 只填 4 列）；每 warpgroup 只有 2 KB 概率块 Pᵀ 碰共享内存。</p>
+<h3>3. 写时缓存重排</h3>
+<p>行主序存法下，每线程从共享内存加载后还要跨通道洗牌 nibble 才能满足 wgmma A 操作数的寄存器布局。store_fp4.cu 在写时重排每个 K 行与每个 256 token 的 V 块，只排一次；解码时每线程直接拉连续 128 位向量，零 bank 冲突、零跨通道 <code>__shfl</code>；每个 32 位字里的四个 E2M1 对在 f16x2 寄存器低半与高半上位置相同。</p>
+<h3>4. 无分支位放置 E2M1 与 INT4 重建</h3>
+<p>E2M1 码放 FP16 的 11–9 位（符号在 15 位），精确值按 2⁻¹⁴ 缩放，次正规数 0.5 映射到 2⁻¹⁵；fA/fB/fC/fD 四个位掩码函数把 32 位字里的四个槽位放进四个 f16x2 寄存器；E4M3 组缩放因子经 <code>cvt.rn.f16x2.e4m3x2</code> 转 f16x2、HMUL2 在寄存器里乘；<code>mov.b32 {l, l}</code> 让 ptxas 用原生半操作数选择器编译成 HMUL2，省掉每次缩放的一条 PRMT；常数 2¹⁴ 因子与每张量 FP32 缩放因子折进 score_mul/out_mul，每元素零成本。INT4 用 FP16 幻数构造，每值 0.625 条解包指令、总计 2.6 条/值（NVFP4 为 3.8 条）。</p>
+<h3>5. 只在长上下文暴露的两个细微数值 bug</h3>
+<p>随机 128 token 块测试漏掉两个真实硬件病理。Hopper WGMMA 截断漂移（INT4）：乘法之后再减 1024 幻数偏置，几千 token 上相对误差 2×10⁻²（FP16 张量核累加是截断、不是舍入到最近）；wgmma 之前、每寄存器一次 HADD2 先减 1024，误差压到 1.3×10⁻⁴ 至 2.3×10⁻⁴。注意力汇点旁次正规数下溢：强汇点让几千个尾部 token 的权重小到 P 直接算出来会下溢成次正规数或零；写回共享内存之前先把 P 乘 2¹⁰，零运行时开销消除下溢。</p>
+<h3>核与 vLLM 服务基准（H200 SXM）</h3>
+<p>67–75% 峰值带宽（B=32–128），比 FA2 FP8 快 1.4–2.3 倍、XQA FP8 快 1.24–2.05 倍、未合并的 FlashAttention-4 原生 FP8 快 1.12–1.49 倍。64 token vLLM 分页块表几乎零代价（0.99–1.035 倍）。vLLM 0.33.0 接入后纯解码步快 1.12–1.64 倍（batch ≥8），多装 1.63 倍 token。严格 SLO 的真实请求流：Llama-3.1-8B 请求速率高 1.23–1.32 倍，Qwen3-32B 高 1.45–1.80 倍，Qwen2.5-72B 高 1.67–2.20 倍。代价：TTFT 慢 1.5%–6%（预填充主导 trace 最多 7%）。</p>
+<h3>Qwen2 推理为什么崩溃（与 Layer-0 修复）</h3>
+<p>四步精度措施：静态逐通道 K 均值去除、Hadamard 旋转、每序列 4 个 BF16 sink token、Layer 0 留 BF16。Qwen3-8B-Base：只旋转不去均值，KL 散度 0.210（困惑度 +1.38），比先去均值（KL 0.0114，困惑度 +0.041）差 18 倍——K 总能量约一半集中在一条共享的静态逐通道均值向量里；先减 μ_K 读时零成本（q·μ_K 是常数）。Qwen2 家族推理输出在 4 位与 FP8 下都崩：Layer 0 的巨大 key 均值几乎完全来自 k_proj 学习偏置向量过 RoPE，只凭权重就能解析算出；Layer 0 留 BF16 恢复 FP8 精度，再配 K 均值去除稳住 4 位。MATH-500 五模型全表见核心结论；450 组 RULER 试验 +0.6 分。</p>
+<h3>Hopper 集群的生产困境</h3>
+<p>两个真实工程局限：核只面向每 KV 头 1–8 个查询头的 GQA 组、头维 d=128，MLA、d=64/256、滑动窗口层不在范围内；预填充交 1.5%–7% 的量化与重排税，拖累纯摘要或短输出的预填充工作负载。长上下文推理模型（7B–72B GQA）、解码并发与 KV 显存决定集群成本的团队：打开寄存器直通 4 位 KV 缓存，延迟与容量都赢 FP8；流量预填充为主、输出短，或依赖 MLA 压缩的，先留在 BF16 或原生 FP8，等 Blackwell FP4 硬件替换机群。</p>
+<h2>局限</h2>
+<ul>
+<li>只支持 GQA 组 1–8 查询头、头维 d=128；MLA、d=64/256、滑动窗口层不在范围内。</li>
+<li>预填充交 1.5%–7% 的量化与重排税，纯摘要或短输出的预填充工作负载会变慢。</li>
+<li>20 组配置表只展示了 7 组形状（正文称测试了 11 组），其余 4 组的数值未在博客中列出。</li>
+<li>精度表样本小（每模型 3–5 次运行），MATH-500 的差值全部落在 95% 置信区间包含零的范围内，统计上与 BF16 无显著差异。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>先算指令预算，再写核。</strong> 峰值发射速率 ÷ 峰值带宽 = 每字节指令预算；H200 上约 7 条/字节，NVFP4 每值 3.9 条。任何 Hopper 解码核先对着这个预算做账，超预算的设计不用写完就知道跑不满带宽。</li>
+<li><strong>写时重排是通用招数。</strong> 消费侧的寄存器布局要求可以前移到写时一次性满足，读路径上零洗牌、零 bank 冲突；代价是一次性的写时重排与预填充税。</li>
+<li><strong>操作数换位消零行与共享内存写回。</strong> 注意力里查询头数少（G=4/8）时，把 K/V 放进 wgmma 的 A 操作数、查询组放进 N=8 维，同时解决 M 维零行浪费与 B 操作数必须来自共享内存两个问题。</li>
+<li><strong>先减均值再旋转。</strong> K 的静态逐通道均值能量占比高时，Hadamard 旋转之前必须先减均值，否则离群尖峰抹进每个量化组；q·μ_K 是常数，读时零成本。</li>
+<li><strong>数值 bug 要在长上下文上抓。</strong> 随机短块测试漏掉 WGMMA 截断漂移与汇点旁次正规数下溢；长上下文、多千 token 的真实激活分布才是验收标准。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
