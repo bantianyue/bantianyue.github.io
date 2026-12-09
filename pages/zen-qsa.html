@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZenQSA：跳过 BF16 解包，QSA 预填充快 3.44 倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>ZenQSA：跳过 BF16 解包，QSA 预填充快 3.44 倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://zencompute.dev/blog/zen-qsa">https://zencompute.dev/blog/zen-qsa</a></div>
+<h1>ZenQSA：跳过 BF16 解包，QSA 预填充快 3.44 倍（4⭐，No.210）</h1>
+<ul>
+<li>原文：ZenQSA: Skip the BF16 unpack: sparse prefill straight on FP4，ZenCompute 博客</li>
+<li>原文链接：https://zencompute.dev/blog/zen-qsa</li>
+<li>收藏日期：2026-12-09</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：ZenQSA、QSA、FP4、稀疏注意力、SGLang、Blackwell、RTX 5090、Qwen4、ZenMargin</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Qwen4-35B-A3B 的稀疏全注意力（QSA）每查询最多关注 2,051 个 key，SGLang 已把 KV 缓存存成 4 位 <code>fp4_e4m3_block16</code>，可原厂预填充路径先把整个前缀解包成 BF16 临时缓冲再算，白白丢了压缩的两重收益。ZenQSA 的 SM120/SM121 核直接读 FP4 KV 池：默认 Exact-V 模式 QSA 预填充快 3.44 倍，可选 FP8-PV 模式快 3.90 倍，端到端 TTFT 下降 11–12%，大海捞针与 GSM8K 零损失。</p>
+<h2>为什么值得读</h2>
+<p>这篇把“解包税”算得很清楚：32K 提示上原厂路径的 <code>pack_qsa_prefill_kv</code> 加 Triton 稀疏 GQA 要 252.2 ms，占 GPU 核时间的 15.19%，每次调用都解包整个前缀（每 key 读 144 B、写 512 B，3.6 倍内存放大），而每行真正的注意力工作量固定在 2,051 个 key。解法不是换个更快的解包核，而是根本不解包：K 零转换直接吃 FP4 MMA，Q 用双肢残差保精度，144 字节行拿缩放因子当填充消 bank 冲突。数字给得全：两张基准表（GPU 画像与 8K–128K TTFT）、两种模式的精度对照（Exact-V 0.26–0.33%、FP8-PV 0.70–1.27%）、质量对照（GSM8K 1242/1245 对基线 1237），还有随机输入下收益缩水的诚实注脚（128K TTFT −3.9%/−6.3%）。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>解包税是 3.6 倍内存放大。</strong> 每 key 144 B（128 B E2M1 码 + 16 B UE4M3 缩放因子）对 BF16 的 512 B；32K 提示 40 次调用解包整个前缀，花 252.2 ms、占 GPU 核时间 15.19%；解包开销随上下文线性涨，注意力工作量固定 2,051 key。</li>
+<li><strong>K 零转换，Q 双肢残差。</strong> SM120 块缩放 FP4 MMA（约 2,000 TFLOPS）直接吃池子的 E2M1 码加每 16 个元素 UE4M3 缩放因子，K 不用转换。Q 拆成两个 FP4 残差肢 Q₁、Q₂（Q ≈ Q₁ + Q₂），共用一个 FP32 行缩放、各自带独立块缩放，K 片只加载一次、两肢发进同一组累加寄存器，QK 相对 L2 误差压到约 0.3%。</li>
+<li><strong>Exact-V 近无损，FP8-PV 更快。</strong> Exact-V（默认，3.44×）：V 在共享内存里反量化成 FP16 跑 m16n8k16 MMA，4 位码乘 FP8 缩放因子在 FP16 里精确可表，V 零额外误差（0.26–0.33%），3 级流水线每步 32 key、45.9 KB 共享内存、每 SM 2 CTA、零溢出。FP8-PV（可选，3.90×）：全速 FP8 MMA 加 FP16 累加（1,003 TFLOPS），分母里对 FP8 舍入后的 P 求和保一致、P 乘 16 与 V 乘 0.5 防溢出，相对 L2 误差 0.70–1.27%。</li>
+<li><strong>144 字节行：缩放因子当填充。</strong> 共享内存 32 个 4 字节 bank，128 B key 行让每 key 的块落在同一 bank、8 key ldmatrix 串行 8 次；144 字节行（128 B 码 + 16 B 缩放因子）因 144/16=9 与 8 互质，相邻 key 自动错开一个 bank 组。ldmatrix.m8n8.x4 零冲突，共享内存加载指令减少 4 倍；Exact-V 的 FP16 V 暂存以 528 字节步长做无冲突 ldmatrix.trans。</li>
+<li><strong>CTA 按 8:1 GQA 配比，softmax 不出 warp。</strong> 一 CTA 处理 8 查询 token × 8 头 = 64 行对 1 KV 头，分 4 warp、每 warp 16 行；每 warp 拥有完整行，softmax 最大值与和留在 warp 内，P 不碰共享内存、无跨 warp 归约，2 CTA 正好装进 SM120 每 SM 99 KB 共享内存。</li>
+<li><strong>tile union 与 Split-K。</strong> 相邻行共享 80–95% 的 512 选中块；沿用 SGLang 的 tile-union 设计，每 tile 8 行、块并集只加载一次、寄存器掩码丢掉未选中项；并集构建器从 Triton（约 135 µs）搬进三个无 host 同步的 CUDA 核（约 93 µs/调用）。Split-K 在短 extend 上拆分 key 步（512 token extend 在 32K 上快 1.45–1.52 倍）；原地回退让小预填充与低重叠 tile 走逐行核，仍直接读 FP4 池。</li>
+<li><strong>GPU 画像表（32K 自然文本）。</strong> 基线 252.2 ms（15.19%，1.00×）；Exact-V 73.4 ms（4.95%，3.44×）；FP8-PV 64.7 ms（4.39%，3.90×）。</li>
+<li><strong>TTFT 表。</strong> 自然文本 8K：0.4226 s → 0.3729 s（−11.8%）/ 0.3722 s（−11.9%）；32K：1.6946 s → 1.5072 s（−11.1%）/ 1.5032 s（−11.3%）；64K：3.4894 s → 3.1032 s（−11.1%）/ 3.0574 s（−12.4%）；128K：7.1569 s → 6.5047 s（−9.1%）/ 6.3501 s（−11.3%）；随机 token ID 128K：7.0551 s → 6.7772 s（−3.9%）/ 6.6103 s（−6.3%）。128K 上 FP8-PV 每提示省 807 ms。</li>
+<li><strong>质量零损失。</strong> 13/13 大海捞针探针（32K×5、64K×5、128K×3）全部通过；完整 GSM8K（1,319 题，4-shot 贪心 CoT）Exact-V 1242 分、FP8-PV 1245 分，基线 1237 分。</li>
+<li><strong>用法与局限。</strong> JIT 核装进 SGLang 代码库（SM120 默认启用），<code>SGLANG_QSA_FP4_KV_SM120_PREFILL=1</code> 打开，设 <code>SGLANG_QSA_FP4_KV_SM120_PREFILL_FP8_PV=1</code> 切 FP8-PV；或运行时 <code>zen_qsa.patch_sglang(use_fp8_pv=False)</code>；独立入口 <code>qsa_fp4_prefill_sm120</code>。局限：SM120/SM121 + CUDA 12.8+；固定 QSA 契约（16 查询头、2 KV 头、head_dim=256、上下文 ≤262,144 token）；随机输入收益缩水。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>跳过 BF16 解包：稀疏预填充直接读 FP4</h3>
+<p>QSA 每查询最多 2,051 key（512 个 4 token 选中块 + 最多 3 个因果尾部 token），KV 缓存已是 <code>fp4_e4m3_block16</code>；原厂路径先把整个前缀解包成 BF16 临时缓冲再跑 Triton。ZenQSA 直接读 FP4 池：Exact-V 3.44 倍、FP8-PV 3.90 倍，TTFT 降 11–12%，大海捞针与 GSM8K 零损失，随 ZenQwen-4 端到端发布。</p>
+<h3>为什么解包主导了 QSA 预填充</h3>
+<p>每 key 144 B 对 BF16 的 512 B；32K 提示 40 次调用花 252.2 ms（15.19% GPU 核时间），每次解包整个前缀：读 144 B、写 512 B（3.6 倍放大）、再按 512 B 读回选中 key；解包随上下文线性涨、工作量固定 2,051 key。省去 BF16 缓冲需要三样东西：准确的 FP4 QKᵀ、FP4 原生 PV 路径、避免相邻行重复加载块的分块调度。</p>
+<h3>直接在存储的 FP4 码上算 QKᵀ</h3>
+<p>FP4 MMA 直接吃池子的 E2M1 码加 UE4M3 缩放因子，K 零转换。Q 单遍 FP4 量化带来 3–5% 相对 L2 误差，借 ZenMargin 拆双肢残差（Q ≈ Q₁ + Q₂），共用 FP32 行缩放、独立块缩放，K 片只加载一次、两肢同一组累加寄存器、一次行缩放乘法收尾，QK 误差约 0.3%；Q 量化在 CTA 序幕复用的共享内存内完成，不加核启动与工作区。</p>
+<h3>值一侧：Exact-V 与 FP8-PV</h3>
+<p>Exact-V（默认）：V 反量化 FP16 跑 m16n8k16，4 位码乘 FP8 缩放在 FP16 里精确可表，V 零额外误差（0.26–0.33%），3 级流水线 32 key/步、45.9 KB、2 CTA/SM、零溢出。FP8-PV（可选）：全速 FP8 MMA 加 FP16 累加（1,003 TFLOPS，FP32 累加的 2 倍），分母对 FP8 舍入 P 求和、P×16 与 V×0.5 防溢出，误差 0.70–1.27%。两模式质量都与基线一致，默认 Exact-V。</p>
+<h3>无 bank 冲突的 144 字节行与 warp 内 softmax</h3>
+<p>128 B 行让每 key 的块落在同一 bank，8 key ldmatrix 串行 8 次；144 字节行（码 + 缩放因子）因 144/16=9 与 8 互质，相邻 key 自动错开一个 bank 组，缩放因子就是 MMA 需要的数据。ldmatrix 零冲突、加载指令减 4 倍；FP16 V 暂存 528 字节步长做无冲突 ldmatrix.trans。CTA 按 8:1 GQA 配比（8 token × 8 头 = 64 行对 1 KV 头，4 warp 各 16 行），softmax 全在 warp 内，P 不进共享内存，2 CTA 装进 99 KB/SM。</p>
+<h3>Tile union、Split-K 与回退</h3>
+<p>相邻行共享 80–95% 的 512 选中块；tile-union 每 tile 8 行、块并集加载一次、寄存器掩码丢未选中项；并集构建器从 Triton（约 135 µs）搬进三个无 host 同步 CUDA 核（约 93 µs/调用）：宽采样抓低一致 tile、散射原子 OR 进 tile 位图、compact 用 warp <code>__ballot_sync</code> 压成稠密块 ID 与掩码。Split-K 拆分 key 步（512 token extend 在 32K 上快 1.45–1.52 倍）；原地回退让小预填充与低重叠 tile 走逐行核，仍直接读 FP4 池。</p>
+<h3>实测</h3>
+<p>RTX 5090、SGLang 内 RadixArk/Qwen4-35B-A3B-NVFP4、8K 预填充块、默认 <code>fp4_e4m3_block16</code>。GPU 画像：基线 252.2 ms → Exact-V 73.4 ms（3.44×）→ FP8-PV 64.7 ms（3.90×）。TTFT：自然文本 8K–128K 降 9.1–12.4%，随机 token 128K 只降 3.9–6.3%；128K 上 FP8-PV 每提示省 807 ms。质量：13/13 大海捞针，GSM8K 1242/1245 对基线 1237。</p>
+<h3>用法与局限</h3>
+<p><code>git clone ZenQSA &amp;&amp; pip install -e . &amp;&amp; apply_to_sglang.py</code>，环境变量开 Exact-V（默认）或 FP8-PV；或运行时 <code>zen_qsa.patch_sglang(use_fp8_pv=False)</code>；独立入口 <code>qsa_fp4_prefill_sm120</code>。局限：SM120/SM121 + CUDA 12.8+；固定 QSA 契约（16 查询头、2 KV 头、head_dim=256、上下文 ≤262,144 token）；随机输入收益缩水。QSA 降到 5% 以下后瓶颈转到 MoE，与 ZenMoE 配在 ZenQwen-4 里。</p>
+<h2>局限</h2>
+<ul>
+<li>只在 RTX 5090、Qwen4-35B-A3B-NVFP4 上验证过；换模型要满足固定 QSA 契约，否则回落原厂 SGLang。</li>
+<li>只支持 Blackwell SM120/SM121，指令集绑定深。</li>
+<li>随机 token 输入下行间块重叠低，128K TTFT 收益缩到 −3.9%/−6.3%，FP8-PV 的精度优势在随机负载上未经验证。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>不解包是通用模式：KV 缓存已经压缩存着，预填充就该直接读压缩格式；解包税随上下文线性涨，越长越亏。</li>
+<li>拿元数据当填充：144 字节行用缩放因子错开 bank 组，不浪费字节做填充；144/16=9 与 8 互质是关键。</li>
+<li>Q 双肢残差是 FP4 量化的廉价补丁：不加权重与累加寄存器，QK 误差从 3–5% 压到约 0.3%。</li>
+<li>warp 内 softmax：CTA 形状照 GQA 配比（每 warp 拥有完整行），P 不进共享内存，省掉跨 warp 归约。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
