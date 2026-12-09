@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Splash Attention：标准 JAX 原语在 Ironwood TPU 上从 0.36 倍追到 1.10 倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Splash Attention：标准 JAX 原语在 Ironwood TPU 上从 0.36 倍追到 1.10 倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://developers.googleblog.com/optimizing-splash-attention-with-jax-and-xla-on-ironwood-tpu-v7x/">https://developers.googleblog.com/optimizing-splash-attention-with-jax-and-xla-on-ironwood-tpu-v7x/</a></div>
+<h1>Splash Attention：标准 JAX 原语在 Ironwood TPU 上从 0.36 倍追到 1.10 倍（4⭐，No.211）</h1>
+<ul>
+<li>原文：Optimizing Splash Attention with JAX and XLA on Ironwood (TPU v7x)，Google Developers Blog，作者 Amit Sabne</li>
+<li>原文链接：https://developers.googleblog.com/optimizing-splash-attention-with-jax-and-xla-on-ironwood-tpu-v7x/</li>
+<li>收藏日期：2026-12-09</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：Splash Attention、JAX、XLA、Ironwood、TPU v7x、在线 softmax、VMEM、must_fuse_call、MaxText</li>
+</ul>
+<h2>一句话要点</h2>
+<p>在 Ironwood（TPU v7x）上，128 头多头注意力的 Splash 注意力：标准 JAX 原语写的非核实现起步只有定制核的 0.36 倍（8,196 µs 对 2,954 µs），五轮编译器协同设计与循环重构后跑到 1.10 倍（2,691 µs）；20 组配置几何平均 1.15 倍，最高 2.43 倍。</p>
+<h2>为什么值得读</h2>
+<p>这篇的价值不在“又快了多少”，而在它把“不写核也能跑赢定制核”做成了一条可复现的路径：每一步都有 Xprof 轨迹定位瓶颈、有编译器侧的改动（放宽入口布局约束传播、用户引导融合）、有 JAX 侧的一两行改动（切片下沉、一条布局约束、buffering_level、窗口边界），最后有实测数字收尾。五步的因果链都很干净——动态切片下沉消掉 HBM 物化（0.36→0.72 倍）、布局约束消掉跨通道洗牌（→0.83 倍）、三重缓冲盖住 DMA 停顿（→0.86 倍）、窗口调优平衡 VMEM 与 MXU（→0.91 倍）、单遍 QK 消掉重复收缩（→1.10 倍）。更关键的是泛化一节：同一套旋钮在 20 组配置上开箱几何平均 0.98 倍、调参后 1.15 倍，说明这不是针对一个锚点形状的过拟合。公式图直接给了在线 softmax 的四步递推，代码两段都是可照抄的最小改动。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>不写核的代价是“免费”操作不免费。</strong> 动态切片理论上应该是零拷贝的窗口 DMA 读，但切片放在外层循环与条件守卫之外时，XLA 跨不过循环与条件边界，只能把切片当独立操作执行：每块从 HBM 读出、物化成中间张量写回 HBM、matmul 再读一遍，外加严格的入口布局约束触发的全张量布局复制。初始实现 8,196 µs 对定制核 2,954 µs（0.36 倍）。</li>
+<li><strong>第 1 步：切片下沉，0.36→0.72 倍。</strong> 编译器侧放宽入口参数布局约束的传播，JAX 侧把 <code>dynamic_slice_in_dim</code> 沉进 <code>compute_attention_block</code>、紧挨 <code>jnp.einsum</code> 之前；XLA 把切片寻址融进 matmul 的生产者操作数，变成零拷贝窗口 DMA 读。8,196→4,090 µs，快 2.00 倍。</li>
+<li><strong>第 2 步：一条布局约束消 XLU 洗牌，0.72→0.83 倍。</strong> <code>Pᵢⱼ × Vⱼ</code> 的 5 维输出（bxhqc）默认布局把头维 c（轴 4）而非查询维 q（轴 3）放在最次物理维，XLA 选了每块都要经跨通道单元（XLU）转置的降低策略。只加 <code>major_to_minor=(0, 1, 2, 4, 3)</code>（交换 3、4 轴、让 q 最次），对上 XLA 直接（免转置）matmul 策略期望的布局。4,090→3,565 µs，快 1.15 倍。</li>
+<li><strong>窗口与缓冲是两个独立旋钮。</strong> <code>@must_fuse_call</code> 让开发者显式指定融合边界与底层降低参数；窗口（<code>output_window_bounds</code>、<code>kernel_window_bounds</code>）定每次进 VMEM 的分块尺寸，指定输出与权重分块后激活分块唯一确定；缓冲级别（<code>buffering_level</code>）定每个操作数轮转 VMEM 暂存缓冲的个数，异步 DMA 预取接下来的窗口、把 HBM 传输延迟藏在计算后面。</li>
+<li><strong>第 3 步：三重缓冲，0.83→0.86 倍。</strong> <code>buffering_level=3</code>：三个轮转 VMEM 暂存缓冲，窗口 w+1、w+2 的异步 DMA 预取与窗口 w 的 MXU 执行重叠。3,565→3,424 µs。</li>
+<li><strong>第 4 步：窗口调优，0.86→0.91 倍。</strong> 把注意力块的每个逻辑阶段包进 <code>@must_fuse_call</code>，扫 <code>output_window_bounds</code> 与 <code>kernel_window_bounds</code> 候选值，找比 XLA 默认代价模型更平衡 VMEM 占用与 MXU 利用率的窗口。3,424→3,263 µs，累计 2.51 倍。</li>
+<li><strong>第 5 步：单遍 QK 与两处精修，0.91→1.10 倍。</strong> 剩余开销是一次重复的 <code>QᵢKⱼᵀ</code> 收缩（为避免把完整 <code>[B, H_kv, G, block_q, block_kv]</code> 分数矩阵物化到 HBM，第一次融合算行最大值、第二次融合算指数）。三处改动：不等精确行最大值先算、按块前参考值缩放 logits（带快速数值后备守卫）、运行重缩放移到融合外，两处融合塌成一遍，同时算出 <code>Pᵢⱼ</code>、行最大值与行和；因果对角线之下的块走无掩码快路径；把轻量标量重缩放提到 <code>Pᵢⱼ × Vⱼ</code> 融合之外、解锁五重缓冲（<code>buffering_level=5</code>）。3,263→2,691 µs，相对定制核 2,954 µs 为 1.10 倍，累计 3.05 倍。多项优化已上游到 MaxText。</li>
+<li><strong>20 组配置泛化。</strong> batch b ∈ {1, 2, 4, 8, 16, 32, 512}、序列 s ∈ {512, 1024, 2048, 4096, 8192, 16384}、头数 h ∈ {8, 16, 32}（多头注意力与分组查询注意力 h32_kv8）、头维 d ∈ {64, 128, 192, 256}，因果掩码。短中序列最高快 2.43 倍，开箱几何平均 0.98 倍，调参（缓冲级别与窗口）后几何平均 1.15 倍。</li>
+<li><strong>锚点配置。</strong> batch_size=1、q_seq_len=4096、kv_seq_len=4096、block_q=1024、block_kv=1024、num_q_heads=128、num_kv_heads=128、qk_head_dim=192、v_head_dim=128；非对称头维落在原生 256×256 MXU 分块边界之下，给布局变换、限定范围的 VMEM 分块与内存带宽加压。</li>
+<li><strong>在线 softmax 四步递推。</strong> 运行行最大值 mᵢⁿᵉʷ = max(mᵢᵒˡᵈ, maxₖ(Sᵢⱼ))；未归一化权重 Pᵢⱼ = exp(Sᵢⱼ − mᵢⁿᵉʷ) 与局部行和 ℓᵢⱼ = ΣₖPᵢⱼ,ₖ；重缩放 ℓᵢⁿᵉʷ = exp(mᵢᵒˡᵈ − mᵢⁿᵉʷ)ℓᵢᵒˡᵈ + ℓᵢⱼ、Oᵢⁿᵉʷ = exp(mᵢᵒˡᵈ − mᵢⁿᵉʷ)Oᵢᵒˡᵈ + PᵢⱼVⱼ；最终 Oᵢ = Oᵢ / ℓᵢ。</li>
+<li><strong>块稀疏分块。</strong> 序列按 B_q × B_kv 微块切分（1024 × 1024 或 2048 × 2048），块级谓词判断块 (i, j) 里有没有活跃权重；完全被掩掉的块（如因果掩码下 j · B_kv ≥ (i + 1) · B_q 的严格上三角区）整个跳过。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>内容提要</h3>
+<p>在 TPU 上榨峰值利用率，手写定制核（如 Pallas）可以直接控制显式内存层级（HBM 到 VMEM 的块传输与暂存分配）、分块尺寸、指令调度与异步 DMA 流水线；但注意力变体不断涌现（非对称头维、分组查询注意力、滑动窗口或块稀疏掩码、logit 软封顶、不同 batch/序列组合），手写与维护低层核需要大量领域专长与持续投入。替代方案是地道 JAX 加编译器协同设计：标准原语（<code>jnp.einsum</code>、<code>lax.fori_loop</code>、<code>lax.dynamic_slice</code>）加声明式控制（<code>with_layout_constraint</code>、<code>must_fuse_call</code>、<code>buffering_level</code>、窗口边界）引导 XLA。128 头多头注意力上从 0.36 倍做到 1.10 倍（2,691 µs 对 2,954 µs），20 组配置几何平均 1.15 倍。</p>
+<h3>背景：Splash 注意力</h3>
+<p>标准自注意力按 O(S²) 增长，完整 S × S 分数矩阵物化进 HBM 是带宽与容量瓶颈。FlashAttention 把 Q、K、V 切成装进片上 SRAM（TPU 的 VMEM）的分块，跨块维护运行 softmax 统计量、不写回中间分数矩阵；Splash 注意力把这套分块扩展到结构化块稀疏（因果自回归掩码、文档边界分段掩码），整块被掩掉的分块直接跳过。块稀疏分块按 B_q × B_kv 微块切分，块级谓词判断活跃权重；在线 softmax 递推每块更新运行行最大值、未归一化权重与局部行和、重缩放归一化因子与部分输出，最后按最终行和归一化。</p>
+<h3>在 Ironwood（TPU v7x）上的优化之旅</h3>
+<p>单芯片 Splash 前向注意力，锚点配置 batch=1、序列 4096、块 1024、128 头、qk_head_dim=192、v_head_dim=128。五步加速进程：8,196 µs（0.36 倍）→ 4,090（0.72 倍）→ 3,565（0.83 倍）→ 3,424（0.86 倍）→ 3,263（0.91 倍）→ 2,691（1.10 倍），定制核 2,954 µs。</p>
+<h3>第 1 步：把 dynamic_slice 沉入内层循环</h3>
+<p>每步 (i, j) 用 <code>jax.lax.dynamic_slice_in_dim</code> 从 HBM 全序列张量取 Qᵢ、Kⱼ、Vⱼ；理想情况切片是零拷贝窗口 DMA 读。初始实现里 Kⱼ、Vⱼ 的切片在外层循环、Qᵢ 在条件守卫的内层计算函数之外切片，XLA 跨不过循环与条件边界，只能当独立操作执行并触发额外布局复制。编译器放宽入口布局约束传播、JAX 把切片沉进 <code>compute_attention_block</code> 紧挨 einsum 之前，XLA 融进 matmul 生产者操作数：8,196→4,090 µs，快 2.00 倍。</p>
+<h3>第 2 步：用声明式布局约束消除跨通道洗牌</h3>
+<p>形状定义逻辑维，布局（<code>minor_to_major</code> / <code>major_to_minor</code>）规定物理内存排列；最次维元素连续，最大维步长最大。TPU 上物理布局决定张量维到二维向量寄存器（8 子通道 × 128 通道）与 256×256 MXU 的映射；两操作对最次维意见不一致就要插跨通道转置、走 XLU。<code>Pᵢⱼ × Vⱼ</code> 的 5 维输出默认把头维 c 而非查询维 q 放最次，XLA 选了每块都经 XLU 转置的策略；只加 <code>major_to_minor=(0, 1, 2, 4, 3)</code> 交换 3、4 轴，XLU 占用大幅下降：4,090→3,565 µs，快 1.15 倍。</p>
+<h3>用户引导融合、窗口与缓冲级别</h3>
+<p>标准 JAX 里没有显式“融合”概念，融合是 XLA 编译期自动形成的；<code>@must_fuse_call</code> 让开发者显式指定融合边界与底层降低参数。窗口定每次进 VMEM 的分块尺寸（输出与权重分块定下后激活分块唯一确定），缓冲级别定每个操作数轮转 VMEM 暂存缓冲的个数、异步 DMA 预取把 HBM 延迟藏在计算后面。XLA 代价模型的默认启发式在复杂注意力形状上有时会短一截，两个旋钮解锁了接下来的两步。</p>
+<h3>第 3 步：异步 VMEM 多重缓冲</h3>
+<p>第 2 步之后 Xprof 仍显示 TensorCore 在连续循环窗口之间的 HBM 到 VMEM DMA 传输上停顿。<code>buffering_level=3</code> 三重缓冲：三个轮转暂存缓冲，窗口 w+1、w+2 的预取与窗口 w 的 MXU 执行重叠。3,565→3,424 µs（相对定制核 0.86 倍）。</p>
+<h3>第 4 步：调优融合窗口</h3>
+<p>把注意力块每个逻辑阶段包进 <code>@must_fuse_call</code>，扫 <code>output_window_bounds</code> 与 <code>kernel_window_bounds</code> 候选值，找比 XLA 默认代价模型更平衡 VMEM 占用与 MXU 利用率的窗口。3,424→3,263 µs（0.91 倍，累计 2.51 倍）。</p>
+<h3>第 5 步：算法与融合精修</h3>
+<p>0.91 倍时剩余开销是重复的 <code>QᵢKⱼᵀ</code> 收缩（两次融合分别算行最大值与指数，避免把完整分数矩阵物化到 HBM）。单遍 QK：按块前参考值缩放 logits（带快速数值后备守卫）、运行重缩放移到融合外，两处融合塌成一遍，同时算出 <code>Pᵢⱼ</code>、行最大值与行和；因果对角线之下的块走无掩码快路径；轻量标量重缩放提到 <code>Pᵢⱼ × Vⱼ</code> 融合之外、解锁五重缓冲。3,263→2,691 µs，0.91 倍变 1.10 倍（累计 3.05 倍）。多项优化已上游到 MaxText。</p>
+<h3>推广到 20 组配置：跨形状泛化</h3>
+<p>20 组基准配置（因果掩码）：batch、序列、头数、头维四维扫开。短中序列最高快 2.43 倍，开箱几何平均 0.98 倍，调参（缓冲级别与窗口）后几何平均 1.15 倍。相对性能按定制核时间 / JAX 时间，大于 1.00 倍即 JAX 延迟更低。</p>
+<h3>结论</h3>
+<p>地道标准 JAX 加有针对性的 XLA 编译器协同设计，是写高性能 TPU 工作负载的可行路径；定制低层核在需要细粒度手动控制内存层级与硬件调度时仍强大、久经考验，但标准 JAX 原语也能解锁可观性能。XLA 开箱启发式加 <code>with_layout_constraint</code>、<code>must_fuse_call</code>、<code>buffering_level</code>、<code>window_bounds</code> 四个声明式旋钮，给开发者一整套光谱：性能与定制低层核相当、很多情况更好，同时工作负载留在干净、可维护、可微分的 Python 代码里，无缝泛化到多样的注意力形状上。</p>
+<h2>局限</h2>
+<ul>
+<li>只覆盖前向 Splash 注意力，训练侧（反向）未涉及；结论限于 Ironwood（TPU v7x）单芯片。</li>
+<li>20 组配置里长序列与个别配置的调参后数值未逐项给出，只给了几何平均 1.15 倍与最高 2.43 倍；开箱几何平均 0.98 倍说明默认启发式在部分配置上仍略逊定制核。</li>
+<li>第 5 步的“快速数值后备守卫”与单遍 QK 的数值稳定性细节未展开，复现时需要对照 MaxText 上游代码。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>切片下沉是通用招数。</strong> 动态切片放在消费侧 einsum 之前、循环与条件边界之内，让 XLA 把它融成零拷贝窗口 DMA 读；任何 HBM 到 VMEM 的分块读取都值得检查切片位置。</li>
+<li><strong>一条布局约束改降低策略。</strong> <code>major_to_minor</code> 交换两个轴就能让 XLA 换一套 matmul 降低策略、省掉每块的 XLU 转置；调优先看 Xprof 的 XLU 占用，再决定约束加在哪一侧输出上。</li>
+<li><strong><code>must_fuse_call</code> + 两个旋钮是 JAX 的“核内编程”接口。</strong> 融合边界、窗口（分块尺寸）、缓冲级别（异步 DMA 深度）三者分开调：先定融合边界，再扫窗口，最后提缓冲级别盖延迟。</li>
+<li><strong>消重复收缩靠重排递推。</strong> 不等精确行最大值先算、按块前参考值缩放 logits、把重缩放移出融合，<code>QᵢKⱼᵀ</code> 从两遍变一遍；这套“参考值 + 事后重缩放”的思路适用于任何在线 softmax 变体。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
