@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Inclusion AI UBTree：让大语言模型快近 7 倍，不用让模型更聪明 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Inclusion AI UBTree：让大语言模型快近 7 倍，不用让模型更聪明</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://abvcreative.medium.com/ubtree-makes-large-language-models-nearly-7-faster-without-making-them-any-smarter-a6cef1aae9c6">https://abvcreative.medium.com/ubtree-makes-large-language-models-nearly-7-faster-without-making-them-any-smarter-a6cef1aae9c6</a></div>
+<h1>Inclusion AI UBTree：让大语言模型快近 7 倍，不用让模型更聪明（4⭐，No.223）</h1>
+<ul>
+<li>原文：UBTree Makes Large Language Models Nearly 7× Faster. Without Making Them Any Smarter.，ABV（Applied AI &amp; Creative Technology，Medium）</li>
+<li>原文链接：https://abvcreative.medium.com/ubtree-makes-large-language-models-nearly-7-faster-without-making-them-any-smarter-a6cef1aae9c6</li>
+<li>收藏日期：2026-12-10</li>
+<li>星级：4</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：UBTree、投机解码、DFlash、DSpark、DARTree、SGLang、Qwen3、Ling 3.0、Inclusion AI、长上下文</li>
+</ul>
+<h2>一句话要点</h2>
+<p>UBTree（Inclusion AI，联合伊利诺伊大学厄巴纳-香槟分校与普渡大学）用 Unigram Proposer + Bigram Selector 拼出一棵 64 个非根节点的草稿树，目标模型一次验证整棵树：Qwen3-4B/8B 贪心解码平均提速 6.88 倍与 6.94 倍，SGLang 上 Ling-3.0-flash 124B 平均提速 3.43 倍。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>自回归解码一次只出一个 token，1240 亿参数的模型每步都要完整跑一次前向；投机解码让小模型先猜、大模型一次验证，是少有的不改目标模型行为就能提速的路线。</li>
+<li>并行投机解码器（DFlash、DSpark）已经能一次提出整块 token，但押注单一续写：第一个草稿 token 一错，整块续写大半作废；目标模型下一个 token 分布高熵时尤其常见。</li>
+<li>UBTree 的改法是把赌注摊开：一次准备几种可能的未来，拼成一棵树再让目标模型一次验完；7 个基准、28 组组合上全部超过最近的树方法 DARTree。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>Unigram Proposer</strong>：基于 DFlash 的提议器，考虑一个 16 个位置的块，在每个位置生成 top 64 候选 token；不同位置的候选并行生成。</li>
+<li><strong>Bigram Selector</strong>：用目标模型 token 表征上的轻量神经投影，估计一个候选 token 跟在另一个后面是否合理；对每对相邻候选位置并行计算兼容分数，再与原始提议概率结合，用随深度变化的加权拼出草稿树。</li>
+<li><strong>草稿树预算</strong>：主评估配置里一棵树 64 个非根节点——不是 64 次来自大模型的独立完整预测，而是一棵精心组装的树，里面有几条可能的路线。</li>
+<li><strong>验证</strong>：目标模型一次验证整棵投机树，接受验证程序支持的续写，保留原本的采样行为，然后重复。</li>
+<li><strong>训练</strong>：用更高的采样温度重新生成目标模型响应，让训练接触更广的合理续写范围；用重归一化 KL 散度目标，让选择器学合理候选上的概率分布，而不是只认单个最可能序列。</li>
+<li><strong>实测</strong>（7 个基准：GSM8K、AIME、LiveCodeBench、MT-Bench，Qwen3-4B 与 Qwen3-8B）：贪心解码平均提速 Qwen3-4B 6.88 倍、Qwen3-8B 6.94 倍；温度 1 采样 6.00 倍与 5.84 倍；28 组基准×模型×采样温度组合上全部超过 DARTree，平均领先 7.4% 至 13.4%。</li>
+<li><strong>大模型</strong>（SGLang + 4 路张量并行，Ling-3.0-flash 124B，约 50 亿活跃参数）：DFlash 2.88 倍、DSpark 2.96 倍、UBTree 3.43 倍；用 32 节点验证树与特定服务配置；长上下文 LongBench-v2 上 token 接受长度比 DSpark 高约 35–42%。</li>
+<li><strong>草稿模型</strong>：Ling3-Tiny-UBTree 约 1.83 亿参数（配 Ling-3.0-tiny 8B），Ling3-Flash-UBTree 约 4.82 亿参数（配 Ling-3.0-flash 124B）；不是独立聊天机器人，而是专为加速解码而造的助手。</li>
+<li><strong>代价</strong>：快不等于总算力更少（起草与验证要做额外工作）；性能高度依赖负载（架构、提示词长度、批量大小、采样温度、验证树尺寸、硬件），高并发下额外验证的吸引力下降；草稿模型必须为目标模型训练或适配；部署支持仍在演进（发布的 Ling 草稿模型附带专用 SGLang 分支的服务说明，上游集成仍在进行中）。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>执行摘要</h3>
+<ul>
+<li>标题点出的核心：别把赌注全押在一个预测上，改成用树来思考；近 7 倍提速的同时保留目标模型的输出分布。</li>
+</ul>
+<h3>为什么 LLM 这么慢</h3>
+<ul>
+<li>普通自回归解码顺序执行，每步都要再跑一次模型；1240 亿参数的模型、用户还要等上千个 token 时代价很高。</li>
+<li>投机解码：小模型提前预测几个 token，大模型一起验证；猜对一次验证提交好几个 token，猜错退回目标模型的决定；用合适的验证算法保留目标模型原本的输出分布。</li>
+</ul>
+<h3>猜未来的问题</h3>
+<ul>
+<li>侦探故事例子：目标模型刚写完“侦探推开门，看见……”，几种续写（一具尸体、一个陌生人、一张纸条、一间空房）全都合理；起草器押“一个可疑男子站在窗边”，目标模型选“一纸手写纸条躺在地板上”，第一个草稿 token 一错，整块续写大半作废。</li>
+<li>下一个 token 分布高熵（几种替代方案概率相近）时更常发生；起草器可能完全称职，只是过早押注一种续写。</li>
+</ul>
+<h3>UBTree：给 AI 一棵可能性的树</h3>
+<ul>
+<li>第 1 步：DFlash 提议器，16 个位置 × 每位置 top 64 候选，并行生成；积木未必拼得起来。</li>
+<li>第 2 步：Bigram Selector 并行算相邻候选兼容分数，随深度加权拼树；预算 64 个非根节点。</li>
+<li>第 3 步：目标模型一次验证整棵树；迷宫地图比喻：不是让一个人猜下一个转弯，而是给他一张标着几条可能路径的地图；保留并行起草的大部分速度优势，又不押注一条脆弱序列。</li>
+</ul>
+<h3>训练方法也是为不确定性设计的</h3>
+<ul>
+<li>关键：最好的草稿树未必是包含单个最可能序列的那棵，而是给目标模型几次接受更长续写的好机会的那棵；系统不是要完美预测未来，而是要让犯错的代价更便宜。</li>
+</ul>
+<h3>基准：快近 7 倍</h3>
+<ul>
+<li>近 7 倍是拿 UBTree 与传统自回归解码比，不等于比 DARTree、DFlash 或 DSpark 快 7 倍；对已经优化过的投机解码器，改进要温和得多，但在服务成本能跑到数十亿的行业里，两位数的改进绝非小事。</li>
+</ul>
+<h3>在真正的大模型上行吗？</h3>
+<ul>
+<li>SGLang + 4 路张量并行、32 节点验证树的配置数字不能与其他配置的数字互换；长上下文接受长度优势对编码智能体与处理巨大提示词的系统重要。</li>
+</ul>
+<h3>但没有免费的午餐</h3>
+<ul>
+<li>四条约束：总算力、负载依赖、草稿模型须适配目标模型、部署支持仍在演进；这是前景可观、已有可用产物、有希望的研究，不是放之四海皆准的加速开关。</li>
+</ul>
+<h3>结论：下一个突破可能是效率，不是智能</h3>
+<ul>
+<li>多年让人把模型做得更强大之后，AI 智能体成为日常软件系统的一部分，模型必须持续完成海量工作；高效生成下一个 token 变得非常重要。</li>
+<li>能在不改变目标模型行为的前提下降低解码延迟，效果会在整个工作流里累积；与需要训练全新模型才能换来的基准改进不同，UBTree 这类技术要从已有的模型里榨出更多性能。</li>
+<li>人工智能不只需要变得更聪明，还需要变得更便宜、更快地运行；有时候最好的办法不是再加一万亿参数，而是一个小模型、一棵巧妙的树、一种更好的猜测方式。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>快不等于总算力更少：起草模型与验证机制做了额外工作，优势来自把工作组织得更高效，尤其在执行延迟与内存带宽是瓶颈的地方。</li>
+<li>性能高度依赖负载；高并发下 GPU 已被高效利用，额外验证的吸引力下降。</li>
+<li>草稿模型必须为目标模型训练或适配，不能随手接到任意 LLM 上。</li>
+<li>上游服务框架集成仍在进行中；32 节点验证树与特定服务配置的数字不能与其他配置互换。</li>
+<li>正文配有一段 YouTube 视频演示（zoG97J_Xal8），公众号文章未收录视频内容。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>树形候选代替单一序列：并行起草 + 兼容分数拼树，目标模型一次验证整棵树，保留并行起草的速度又不押注一条脆弱序列。</li>
+<li>选择器训练：高温重采样 + 重归一化 KL 散度目标，让选择器学合理候选上的分布，而不是只认单个最可能序列。</li>
+<li>部署经验：草稿模型与目标模型成对发布（Ling3-Tiny/Flash-UBTree），专用 SGLang 分支先行、上游集成随后。</li>
+<li>报告口径：近 7 倍是对传统自回归解码，不是对比其他投机解码器；不同配置的提速数字不能互换。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
