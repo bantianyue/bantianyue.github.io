@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Modal：为 Rubin 重写核函数：Die-local 读取与硬件校验拷贝 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Modal：为 Rubin 重写核函数：Die-local 读取与硬件校验拷贝</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://modal.com/blog/reprogramming-rubin">https://modal.com/blog/reprogramming-rubin</a></div>
+<h1>Modal：为 Rubin 重写核函数：Die-local 读取与硬件校验拷贝（4⭐，No.219）</h1>
+<ul>
+<li>原文：Reprogramming kernels for Rubin，Modal，2026-12-08</li>
+<li>原文链接：https://modal.com/blog/reprogramming-rubin</li>
+<li>收藏日期：2026-12-10</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：Modal、Rubin、Vera Rubin、Die-local、TMA、校验拷贝、MoE、Kimi K3.1 Pro、SGLang、DeepGEMM、巨核、功耗屋顶线</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Rubin 是 Blackwell 的放大版而非换代：NVFP4 算力 2.3 倍、HBM 带宽 2.4 倍，脊点强度约 1k FLOPs/byte 不变；Modal 在 Kimi K3.1 Pro 上找到两个实测才暴露的细节：访存按 die 本地组织（跨 die 流量约一半→不到 5%，MoE 读带宽 12.5→15.2 TB/s），TMA 硬件校验拷贝（单 tile 交接 0.29→0.22 微秒）。</p>
+<h2>为什么值得读</h2>
+<p>这篇把“新硬件为什么不是平替”算到了功耗这一层：规格表上 Rubin 只是 2.3 倍算力、2.4 倍带宽、能效提升约 10%，但跨 die 读一次约 6 pJ/bit，访存密集核一半数据跨 die 时吞吐掉到约 80%，算力密集核因功耗挤占时钟掉约 6%，屋顶线模型看不出这一点，因为瓶颈不在算术也不在访存，而在功耗。两个解法各有硬件锚点：die-local 对应双 die 封装里本地 HBM 8.6 TB/s 对跨 die 链路 3.6 TB/s；校验拷贝对应 Rubin 新增的 TMA 数据有效性报告与条件相位屏障。每招都有数字收尾（验证步快 4–5%、MoE 路径省时 24%、交接 0.29→0.22 微秒），局限也写得实在：校验拷贝只适用于 tile 直接进 Tensor Core 的场景。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>脊点强度不变。</strong> Vera Rubin 稠密 NVFP4 张量算力约是 Blackwell Ultra 的 2.3 倍，HBM 到 SM 的访存带宽约是 2.4 倍，脊点算术强度约 1k FLOPs/byte；TDP 下功耗约 2.1 倍，每焦耳算力提升约 10%。</li>
+<li><strong>双 die NUMA。</strong> 从 Blackwell 起，单颗 GPU 是封装在一起的两颗独立计算 die，每颗 die 各配一组 HBM：本地读约 8.6 TB/s，跨 die 链路每方向约 3.6 TB/s；cudaMalloc 默认交错分配，约一半访存流量跨链路。</li>
+<li><strong>微基准：跨 die 的三笔账。</strong> 访存密集核：大部分流量本地时跑满 17 TB/s，约 40% 数据跨 die 即急跌，一半跨 die 时吞吐约 80%；算力密集核：VR200 上 50% 数据跨 die 时持续吞吐掉约 6%，B300 上约 3%，吞吐与时钟同步下跌（偏差在 0.5% 以内），根因是功耗；能量：4 TB/s 读数跨 die，整板功耗上升约 200 W，约合每 bit 6 pJ（图内拟合值 6.5 pJ/bit）。</li>
+<li><strong>本地化两改。</strong> 按 die 切分数据（权重、状态、缓存每半放一颗 die 的 HBM）与按 die 调度任务（线程块先读自己落在哪个 die，再读该 die 的 HBM）；实现用一个 64 位计数器，低 32 位计 die 0 的认领、高 32 位计 die 1，die 0 从队首取、die 1 从队尾取。</li>
+<li><strong>MoE 示例。</strong> MoE 占 K3.1 解码步骤的 40%，几乎全部时间在流式读专家权重；权重对半分在两颗 die 上，链路上只剩少量每 token 激活。未本地化权重约有 20% 提升空间；去固定开销约 9 微秒（路由与专家 GEMM 之间的建制与交接）+ 修调度器约 3 微秒（把两次依赖检查移出加载路径）。</li>
+<li><strong>端到端。</strong> 8 块 VR200 上 TP8 + 投机解码，一次验证 80 到 160 个 token 时验证步快 4% 到 5%、能耗少 2% 到 4%（低于 80 个 token 沿用 stock 核）；跨 die 流量不到 5%，MoE 核读带宽从 12.5 TB/s 提到 15.2 TB/s。DeepGEMM 快速路径相对 stock MoE 核最多省时 24%、节能 20%，输出不变。</li>
+<li><strong>另外两个核。</strong> 稀疏注意力索引扫描（DeepGEMM 分页 MQA-logits 核）：KV 缓存按 die 对半分，大批量长请求（16 个以上请求、64K 到 512K token）最多省时 11%、节能 12%；注意力预填充核省时约 2%、节能最多 14%。</li>
+<li><strong>校验拷贝。</strong> 软件哨兵两跳（HBM→寄存器→共享内存），校验拷贝一跳（HBM→共享内存）；路由专家路径上单 tile 交接从 0.29 微秒降到 0.22 微秒；一次约 250 纳秒的操作省约 50 纳秒。设备时间戳只有 32 纳秒粒度，小时间尺度测量并不精确。</li>
+<li><strong>哨兵语义。</strong> FC1 把每个专家结果以 3,072 字节 FP8 张量加 128 字节缩放因子写进 HBM，以 0xFF（一个 FP8 NaN）做标记；加载 warp 读进寄存器、并行检查字节值、跑 <code>__any</code> 投票，干净后存入共享内存、释放消费者 warp。校验拷贝四步：布防、拷贝、上报（主相位）、重试或放行（条件相位）。两种标记：per_element::ff 逐字节测 0xFF（零生产者要求，用的就是它），per_16bytes 每 16 对齐字节开头测负零（生产者须一次 128 位存储写每块）。</li>
+<li><strong>实现。</strong> 消费者 warp 在 layout::v1 屏障上等新相位类型 phase_type::conditional；copy_g2s_checked 用 cp.async.bulk + <code>.mbarrier::report::validity ::per_element::ff .b128</code> 发校验拷贝；wait_checked 在同一屏障上等 phase_type::primary，用上报状态决定重发还是完成。</li>
+<li><strong>功耗屋顶线。</strong> 算力密集核靠访存优化变快，朴素屋顶线解释不了：访存优化降低功耗、避免降频。DeepSeek-V4 报告引言：极端核融合让算力、访存、网络同时满载，功耗节流成关键性能限制因素，未来硬件设计要给全并发负载留足功耗余量。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>简化版总览</h3>
+<p>一颗 GPU 里装了两颗 die，各配一组内存；默认分配把数据撒在两边，约一半访存要过一条慢链路。按 die 切分数据、按 die 派活，跨链路流量从约一半压到 5% 以下。另一招：Rubin 的搬运指令自带“数据有效吗”的报告，生产者-消费者交接省掉一次中转，0.29 微秒→0.22 微秒。两招合起来，Kimi K3.1 Pro 在 8 块 VR200 上验证步快 4–5%，MoE 核读带宽 12.5→15.2 TB/s。</p>
+<h3>屋顶线与脊点</h3>
+<p>2.3 倍算力、2.4 倍带宽同步放大，脊点强度约 1k FLOPs/byte 不变；TDP 功耗约 2.1 倍，每焦耳算力提升约 10%。Rubin 没有新数据类型与新硬件单元，一阶近似是“更大更快的 Blackwell”，但不是平替。</p>
+<h3>双 die 结构与 NUMA</h3>
+<p>Blackwell 起单颗 GPU 是两颗 die 封装；每 die 本地 HBM 8.6 TB/s，跨 die 链路每方向 3.6 TB/s。本地读带宽涨了 2.4 倍、跨 die 读只涨 1.5 倍，Rubin 上本地读的吞吐是跨 die 读的两倍多（Blackwell 上只快约 50%）。</p>
+<h3>微基准：跨 die 的三笔账</h3>
+<p>访存密集核：约 40% 数据跨 die 即急跌，一半跨 die 时约 80%；算力密集核：VR200 掉 6%、B300 掉 3%，吞吐与时钟同步跌，根因是功耗；能量：4 TB/s 读数跨 die，整板功耗上升约 200 W，约 6 pJ/bit。</p>
+<h3>本地化的两处改动与两个示例</h3>
+<p>切分数据 + 按 die 调度；MoE 示例（占解码 40%、权重对半分、去 9 微秒 + 3 微秒固定开销）；注意力预填充示例（93 层里 69 层 KDA、每工作项数据同 die、线程块按 die 认领）。</p>
+<h3>端到端与上游化</h3>
+<p>验证步快 4–5%、节能 2–4%；MoE 读带宽 15.2 TB/s；DeepGEMM 快速路径省时 24%、节能 20%；稀疏注意力省时 11%、节能 12%；预填充省时约 2%、节能 14%。DeepGEMM 已有 die-local MoE 核，SGLang 在 Mega MoE 里先用上；新增快速路径与可选设置。</p>
+<h3>校验拷贝：哨兵、屏障与 PTX</h3>
+<p>软件哨兵两跳、校验拷贝一跳；0.29→0.22 微秒；四步交接（布防、拷贝、上报、重试或放行）；两种标记（per_element::ff、per_16bytes）；layout::v1 屏障 + conditional 相位；cp.async.bulk + report::validity；只适用于 tile 直接进 Tensor Core。</p>
+<h3>功耗屋顶线</h3>
+<p>算力密集核靠访存优化变快，朴素屋顶线解释不了，答案是省功耗避免降频。DeepSeek-V4 引言点明方向：极端融合下功耗节流成关键限制，未来硬件要给全并发负载留足功耗余量。</p>
+<h2>局限</h2>
+<ul>
+<li>校验拷贝只适用于 tile 直接从共享内存进 Tensor Core 的场景；需反量化或预处理的 tile，软件哨兵拷贝直接进寄存器反而更快。</li>
+<li>0.29→0.22 微秒的测量在小时间尺度上并不精确，设备时间戳只有 32 纳秒粒度。</li>
+<li>本地化收益集中在解码与大批量长请求；注意力预填充省时仅约 2%，小批量（验证步低于 80 个 token）沿用 stock 核。</li>
+<li>源站 localization 图的题注文字实际描述的是微基准三面板图，属源站题注错配；精读按各图实际内容写图注。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>新硬件先算脊点强度。</strong> 算力与带宽同步放大时，脊点不变意味着优化重心不在算术强度，而在访存组织与同步。</li>
+<li><strong>跨 die/跨 NUMA 节点先算能量账。</strong> 带宽比值会骗人，pJ/bit 才是决定算力核会不会被拖慢的量；4 TB/s 读数跨 die，整板功耗上升约 200 W。</li>
+<li><strong>访存优化可以省功耗、保时钟。</strong> 算力密集核变慢不一定是访存停顿，吞吐与时钟同步跌就是功耗的信号。</li>
+<li><strong>校验拷贝是“搬运自带有效性报告”。</strong> 生产者-消费者交接里，能省一次寄存器中转就省一次；但只在 tile 直进 Tensor Core 时成立。</li>
+<li><strong>上游化路径。</strong> 先让已有核（DeepGEMM die-local MoE 核、SGLang Mega MoE）跑起来，再做快速路径与可选设置，而不是从头写核。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
