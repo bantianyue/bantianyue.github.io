@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TriAttention：三档 QK 分块路由把长上下文推理延迟压低 7.88 倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>TriAttention：三档 QK 分块路由把长上下文推理延迟压低 7.88 倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://abrar-akhunji.vercel.app/blog/triattention-sparse-mixed-precision-attention-tile-routing-llm-inference/">https://abrar-akhunji.vercel.app/blog/triattention-sparse-mixed-precision-attention-tile-routing-llm-inference/</a></div>
+<h1>TriAttention：三档 QK 分块路由把长上下文推理延迟压低 7.88 倍（4⭐，No.220）</h1>
+<ul>
+<li>原文：TriAttention: How Three-Tiered QK Tile Routing Cuts Long-Context Inference Latency by 7.88x，The Neural Log，Abrar Akhunji</li>
+<li>原文链接：https://abrar-akhunji.vercel.app/blog/triattention-sparse-mixed-precision-attention-tile-routing-llm-inference/</li>
+<li>收藏日期：2026-12-10</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：TriAttention、稀疏注意力、混合精度、INT4、INT8、KV 缓存、Llama、FlashAttention、CUTLASS、长上下文</li>
+</ul>
+<h2>一句话要点</h2>
+<p>TriAttention 把稀疏与混合精度量化合进同一个融合注意力核：每块 QK 分块按对角距离分到跳过、4 位或 8 位三档执行，策略只用每头两个 32 位整数表示，量化后的 KV 张量直接留作解码用的压缩缓存；32K 上下文、Llama-3.2-3B 端到端生成快 7.88 倍，LooGLE 精度 98.7%。</p>
+<h2>为什么值得读</h2>
+<p>这篇把“稀疏与量化为什么必须一起做”讲到了决策这一层：FlashAttention 解决了物化问题但没解决 FLOPs 总数，稀疏在边缘情况丢信号、均匀量化把比特浪费在不重要的交互上。TriAttention 的答案是一个两整数策略：对角距离 δ=i−j，δ≤α 走 INT8、α&lt;δ≤β 走 INT4、δ&gt;β 直接跳过，策略表 2×H 个整数、与序列长度无关，解码时是常数时间决策。每招都有数字收尾（7.88 倍、2.65 倍、KV 读取 136 MB、3.9 倍），局限也写得实在：边界静态、INT4 舍入误差在预填充里、误差跨层累积是开放问题。</p>
+<h2>核心结论</h2>
+<ul>
+<li><strong>长上下文注意力为什么贵。</strong> 长度 n 的序列上，缩放点积注意力代价是 O(n²d) FLOPs 与 O(n²) 中间显存。n=32,768、d=128 时，只 QK 矩阵一个头、用 BF16 存未压缩分数张量就要约 2 GB；32 个头、batch 为 4，就是 256 GB，是整张 H100 HBM 容量的 8 倍。</li>
+<li><strong>三档路由。</strong> 分块 64×64（A100/H100），与 CUTLASS 的 INT4 与 INT8 张量核 warp 级 MMA 形状对齐。δ(i,j)=i−j：δ≤α 走 INT8（高保真），α&lt;δ≤β 走 INT4（压缩），δ&gt;β 跳过（零贡献）。α、β 各存一个 32 位整数，策略表一共 2×H 个整数，与序列长度 n 完全无关；token 级重要性分数（H2O、SnapKV）每头要一个 n 元驱逐掩码。</li>
+<li><strong>离线标定。</strong> C4 的 128 条序列上按头搜边界对，最小化归一化投影输出误差 E(α,β)=‖Ô(α,β)−O(BF16)‖F/‖O(BF16)‖F，误差按每分块执行代价加权（INT8 分块 FLOPs 预算约是 INT4 的 2 倍，跳过为零）。搜索空间 O(H×(n/T)²)，有用边界范围 [α=0, β=n/T]，误差面在 (α,β) 上是凸的，按头贪心选择就是最优。Llama-3.2-3B-Instruct、32K 上下文，标定在单张 A100 上不到 10 分钟。</li>
+<li><strong>融合预填充核。</strong> 按对角距离遍历分块，跳过块不读 HBM，INT4 块用每头缩放因子在线反量化，INT4/INT8 MMA 输出累进共享 BF16 运行总和，经在线 softmax 产出单一归一化输出。跳过路径是省带宽的关键：核对跳过分块的 K 或 V 一条加载指令都不发，HBM 带宽只花在 β/(n/T) 的键值块上。</li>
+<li><strong>INT4 MMA。</strong> Ampere（sm_80）与 Hopper（sm_90）为 INT4 提供 mma.sync.aligned.m16n8k64.row.col.s32.s4.s4.s32（张量核 IMMA 指令）；INT4 分块用 CUTLASS 的 INT4 GEMM 模板，BF16 运行总和用 FlashAttention-3 的在线 softmax 累积模式。INT4 K 块反量化（打包的 2-nibble UINT4 到 INT8）用存在寄存器里的每头零点与缩放因子，延迟靠软件流水线对上一个分块的 INT8 MMA 掩盖。</li>
+<li><strong>解码复用压缩缓存。</strong> 预填充产出的量化 K/V 留在 HBM；解码时自回归 token 注意提示词区的压缩（INT4、INT8 或零）K/V 缓存与生成 token 的 BF16 K/V（小型滚动缓冲）。生成 token 位于 qdec=n+t，到提示词键块 k 的对角距离是 qdec−k；n 大、t 小时，大多数提示词块满足 δ&gt;β，整个跳过。</li>
+<li><strong>访存带宽算术。</strong> H100 SXM5 峰值 HBM 带宽 3.35 TB/s。7B 模型、32K 提示词的标准解码步：权重 7B×2 字节=14 GB，KV 缓存读取 32K×32 头×2×128×2 字节=536 MB。β=0.6×(n/T)、保留分块里 INT4 占比 60% 时，KV 读取缩到约 0.6×(0.4×1/4+0.6×1/2)×536 MB≈136 MB，每步 KV 带宽降 3.9 倍，还没算 QK 计算本身的 FLOPs 减少。</li>
+<li><strong>基准。</strong> Llama-3.2-3B、32K 上下文、256 个输出 token：端到端生成延迟比 PyTorch 快 7.88 倍，比 BF16 FlashAttention-2 快 2.65 倍；LooGLE 长上下文问答精度 98.7%（基线 100%）；KV 缓存 HBM 占用约 BF16 的 40%；每头策略存储 2 个 int32（基线 O(n) 掩码）。</li>
+<li><strong>1.3% 精度缺口。</strong> α 边界高的头（大多数分块走 INT8）没有退化，密集注意力任务上 INT4 区域激进的头有轻微舍入误差累积；离线标定器自动给这些头分配更宽的 α 边界。</li>
+<li><strong>与相关方法比较。</strong> QJL/KIVI 对所有 K/V 块均匀 INT4 量化，同等比特预算下 TriAttention 精度更好（对角线附近保留 INT8）；H2O/SnapKV 永久驱逐低分 token，TriAttention 以降低的精度保留全部 token，避免不可逆信息丢失；MagicPIG/Quest 解码时每查询做 top-k 检索，每步增加 O(n log k) 选择开销，TriAttention 的边界策略是常数时间决策。</li>
+<li><strong>生产注意事项。</strong> 两整数边界策略标定后是静态的：服务时序列长度与内容分布与标定集匹配时效果好，工作负载高度可变（代码、数学与散文混在一起）时可能需要按任务重新标定边界。INT4 MMA 残差累积误差与 √Tk×ε₄ 成正比，ε₄≈0.0625，头维 128、分块 64 时 softmax 归一化前约 8×0.0625=0.5 个输出单位；误差是否跨层累积是论文没有完全回答的开放问题。经验法则：α 设得保守些（最近 20% 的分块纯 INT8），先在目标任务上测精度再放开 INT4 预算；解码复用压缩缓存在正确性上基本免费，精度风险全部在预填充里的 INT4 QK 分块上。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>简化版总览</h3>
+<p>图书管理员类比：满屋子书架，肯定没信息的整个跳过、可能有部分答案的快速粗略翻、肯定藏着关键事实的认真细读。TriAttention 把词对分成三档：忽略、快速粗略（4 位）、认真细致（8 位），分档决策只做一次、存成每头两个数字，定制 GPU 核按档处理。32K 上下文端到端快 7.88 倍，比半精度基线快 2.65 倍，长上下文问答没有可测量的质量损失。</p>
+<h3>背景：长上下文注意力为什么贵</h3>
+<p>n=32,768、d=128 时 QK 矩阵一个头约 2 GB，32 头、batch 4 就是 256 GB，是 H100 HBM 的 8 倍。FlashAttention 解决了物化问题，没解决 FLOPs 总数；稀疏丢信号、均匀量化浪费比特，两者都不完整。</p>
+<h3>三精度分块策略</h3>
+<p>分块粒度 64×64、对角距离编码（δ=i−j，α≤β，两整数定路由）、离线标定（128 条 C4 序列、归一化投影输出误差、凸误差面、贪心最优、不到 10 分钟）。</p>
+<h3>融合预填充核</h3>
+<p>按对角距离遍历分块、跳过块不读 HBM、INT4 在线反量化、INT4/INT8 MMA 累进 BF16 运行总和、在线 softmax。伪代码 23 行；INT4 走 CUTLASS GEMM 模板与 IMMA 指令，反量化延迟靠软件流水线掩盖。</p>
+<h3>解码复用压缩 KV 缓存</h3>
+<p>提示词区压缩 KV 留在 HBM，生成 token 用 BF16 滚动缓冲；同边界策略，n 大、t 小时大多数提示词块整个跳过。β=0.6×(n/T)、INT4 占比 60% 时每步 KV 读取约 136 MB，降 3.9 倍。</p>
+<h3>基准测试结果</h3>
+<p>7.88 倍（对 PyTorch）、2.65 倍（对 BF16 FlashAttention-2）、LooGLE 98.7%、KV 缓存约 BF16 的 40%、每头策略存储 2 个 int32。</p>
+<h3>与相关方法的比较</h3>
+<p>QJL/KIVI 均匀 INT4（同等预算下 TriAttention 精度更好）；H2O/SnapKV 永久驱逐（TriAttention 保留全部 token、只降精度）；MagicPIG/Quest 每步 O(n log k) 检索开销（TriAttention 常数时间决策）。</p>
+<h3>生产环境注意事项</h3>
+<p>静态边界是优点也是局限；INT4 舍入误差 √Tk×ε₄≈0.5 个输出单位、跨层累积是开放问题；α 保守（最近 20% 纯 INT8），先测精度再放开 INT4 预算。</p>
+<h2>局限</h2>
+<ul>
+<li>边界策略标定后是静态的；服务时序列长度与内容分布偏离标定集时可能需要按任务重新标定，给新会话类型的首个请求增加延迟。</li>
+<li>INT4 MMA 残差累积误差约 0.5 个输出单位（softmax 归一化前），误差是否跨层累积是论文没有完全回答的开放问题。</li>
+<li>LooGLE 精度 98.7%，比基线低 1.3%，密集注意力任务上激进 INT4 区域有轻微舍入误差累积。</li>
+<li>源站正文仅 1 张 hero 图（黑板风示意图），其余内容以数据表与伪代码呈现。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>两整数策略是通用招数。</strong> 连续的路由决策可以压成少数几个标量边界（对角距离 α、β），策略表与序列长度无关，解码时是常数时间决策；token 级掩码要 O(n) 存储、top-k 检索要 O(n log k) 开销。</li>
+<li><strong>先算带宽账，再写核。</strong> 7B 模型 32K 解码步：权重 14 GB、KV 读取 536 MB；β=0.6×(n/T)、INT4 占比 60% 时 KV 读取约 136 MB——跳过与压缩的收益可以直接按 β 与 INT4 占比算出来。</li>
+<li><strong>精度风险分层。</strong> 解码复用压缩缓存在正确性上基本免费，风险集中在预填充的 INT4 QK 分块；α 保守（最近 20% 纯 INT8）是廉价的保险。</li>
+<li><strong>标定要按头做。</strong> 不同头的注意力密度不同，α 边界高的头没有退化、激进的头有舍入累积；全局统一边界不如按头贪心分配。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
