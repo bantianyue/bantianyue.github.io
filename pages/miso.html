@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MISO：观测级 CUDA 图内监测，多探针服务开销压到 0.4% 以内 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>MISO：观测级 CUDA 图内监测，多探针服务开销压到 0.4% 以内</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://abrar-akhunji.vercel.app/blog/miso-cuda-graph-internal-state-monitoring-vllm/">https://abrar-akhunji.vercel.app/blog/miso-cuda-graph-internal-state-monitoring-vllm/</a></div>
+<h1>MISO：观测级 CUDA 图内监测，多探针服务开销压到 0.4% 以内（4⭐，No.222）</h1>
+<ul>
+<li>原文：MISO: Observation-Centric CUDA Graph Monitoring for Multi-Signal LLM Serving，Abrar Akhunji（The Neural Log）</li>
+<li>原文链接：https://abrar-akhunji.vercel.app/blog/miso-cuda-graph-internal-state-monitoring-vllm/</li>
+<li>收藏日期：2026-12-10</li>
+<li>星级：4</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：MISO、CUDA 图、vLLM、多探针监测、内部状态探针、HookPoint、H100、Llama-3.1-8B、Qwen3-32B、AutoGen</li>
+</ul>
+<h2>一句话要点</h2>
+<p>MISO（arXiv:2612.03021，马里兰大学）把并发探针编译成每步的观测计划，放进未经改动的 CUDA 图：默认 5 探针中位 TPOT 开销 0.4% 以内，16 探针压力下 1.4% 至 3.8%，导出字节比静态捕获少 67 倍，AutoGen 劫持传播从 52% 降到 8%。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>内部状态探针（读中间激活的线性分类器）是幻觉、欺骗、提示词注入的廉价防线：Anthropic 的研究把外部 LLM 安全过滤器的成本定在服务算力的约 25%，线性探针只要 0.1%。</li>
+<li>现实矛盾：生产推理引擎要么放弃及时性（vLLM 隐藏状态提取只能事后写文件）、要么放弃通用性（SGLang 只给最后一层）、要么放弃图重放（PyTorch 前向钩子逼出 CUDA 图）；图内核（xMIx）保住了图重放，但 16 探针压力下 TPOT 开销冲到 21.7%–65.5%。</li>
+<li>MISO 的解法是换工作单元：不按探针集成、不按模型转储，按观测集成——一个请求在某一层、某一步的激活。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>观测抽象</strong>：每个探针注册为监视器 p=(f_p, ⟨kind, layers, steps, consumes⟩, δ_p)，声明张量类型、目标层、步骤触发器、状态模式与投递策略（within_steps(k) 截止期 + allow_drop）。</li>
+<li><strong>稀疏性与重叠</strong>：16 探针库、50 声明目录里，活跃的按请求选择只搬运静态全钩子捕获所搬字节的 1.5%；16 个探针在 32 层上一共声明 102 次层读取，取步骤级层并集后传输需求从 520 KiB/token/请求降到 256 KiB/token/请求。</li>
+<li><strong>零重建重配置</strong>：HookPoint 在图录制前一次捕获，用 cudaStreamGetCaptureInfo 记录 cudaGraphNode_t 句柄；重放之间只用 cudaGraphNodeSetEnabled 切换发生变化的节点（每个禁用节点 0.2 微秒），主机端切换开销每步不到 0.02 毫秒；汇聚表（start, count）行区间一次异步 H2D 复制推下去，纯解码序列零 H2D 流量。</li>
+<li><strong>导出</strong>：活跃 HookPoint 把选中行经 D2D 复制进 128 MiB GPU 载荷环形缓冲（复用 DMI 的异步传输）+ 主机映射元数据环；静态捕获 767 kB/token → 按请求选择 78 kB/token → 位置汇聚 11.5 kB/token（少 67 倍）→ 图内线性打分 421 B/token。</li>
+<li><strong>过载回退</strong>：两组正式预算（导出预算 Σ_h rows_h(t)·b_h ≤ min(R_free(t), B_t)，B_t = 0.8·r̂·ŝ − q(t)；主机算力预算 Σ_{r,p} c_p·n_{r,p}(W) ≤ N·‖W‖）；带宽收紧时先把线性头翻进图内（8 KiB 激活行压成 4 字节标量分数，约 2 微秒），再紧就跳过尽力而为的探针（allow_drop=True），安全探针永不丢弃。</li>
+<li><strong>主机共享执行</strong>：单份复制暂存 + 向量化有状态更新 + 跨探针合并 XW 矩阵乘法（截止期目标 L(B) = min_{j∈B} d_j − T̂(B) − μ，EWMA α=0.2）；32 个共址第 31 层线性探针时 CPU 时间降 7.6 倍（3.0 ms/token → 395 微秒/token），p99 打分延迟从 1.4 秒降到 1.8 毫秒以下。</li>
+<li><strong>实测</strong>（vLLM 0.17.1 + PyTorch 2.10，单张 H100，Llama-3.1-8B-Instruct 23.1 req/s、Qwen3-32B-FP8 9.2 req/s）：默认 5 探针中位 TPOT ≤0.4%、p99 TPOT ≤0.6%、中位 TTFT ≤0.8%，100% 有效投递；16 探针压力下 Llama-8B 中位 TPOT 1.4%–3.8%、Qwen-32B 1.7%–2.6%；xMIx 同条件 11.6%–65.5%。8,983 个在线分数里 10 个探针逐比特一致，其余 6 个最多差 1.1×10⁻⁵。</li>
+<li><strong>过载实测</strong>：24 探针负载、无上限导出需求 1.4 GB/s，PCIe D2H 节流到 D/4 时无控基线 p99 ITL 停滞在 3.0 秒（57% 请求超时）；20 个线性头移进图内后导出需求降到 0.13 GB/s，p99 ITL 58–59 毫秒，100% 完成；8→24 req/s 突发下选择性丢弃把受保护探针按时投递率从 16.5% 提高到 98.4%（k=8 宽限时 99.4%）。</li>
+<li><strong>多智能体设卡</strong>：ACIArena AutoGen 上 MISO 预填充探针攻击检出 92.4%/误报 8.2%（DeBERTa-v3 64.7%/7.0%，TF-IDF 79.6%/15.1%）；真实 AutoGen 管线里劫持传播从 52% 降到 8%，数据泄漏传播从 28% 降到 1%，工作智能体合规性预测 AUROC 0.875（TF-IDF 0.726）。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>执行摘要</h3>
+<ul>
+<li>仓库传送带比喻：CUDA 图是传送带，激活只闪现几微秒；线性探针抓幻觉、欺骗与提示词注入，算力只有再跑一个 LLM 评审器的四十分之一。</li>
+<li>三种旧变通办法都犯同一个错误：Python 钩子停传送带毁速度；图内核每加探针就让每个用户慢一点（11–65% 延迟税），还处理不了跨步状态；静态捕获一次 2,048 token 预填充倾倒 1.3 GiB，堵 PCIe、抢 KV 缓存显存。</li>
+<li>MISO 四阶段管线：监视器声明到步骤捕获计划（D_t）→ 零重建 CUDA 图重配置 → 有界 GPU 环形缓冲与过载投影回退 → 向量化有状态累积与合并矩阵乘法。</li>
+</ul>
+<h3>CUDA 图服务的观测盲区</h3>
+<ul>
+<li>引擎导出开关：vLLM 隐藏状态提取事后写文件；SGLang 只暴露最后一层；TensorRT-LLM 要求构建时提前标记输出张量。</li>
+<li>图内探针核（xMIx，arXiv:2607.22595）：小规模无状态逐 token 分类器能保住图重放，但无跨步状态、注册新探针要重编译、激活读取随探针数线性重复。</li>
+<li>静态采集层（DMI arXiv:2605.11093、vLLM-Hook / MIA arXiv:2603.06588）：每步对每个已装层、每个 token 位置固定捕获；Qwen3-32B-FP8 上全部 65 个残差流 HookPoint × 2,048 token 预填充块产生 1.3 GiB bfloat16 载荷，溢出 128 MiB 暂存环，或逼 DMI 从 KV 缓存显存划出 2,560 MiB 环。</li>
+</ul>
+<h3>观测抽象与监视器需求</h3>
+<ul>
+<li>kind 选张量族（resid 残差流、注意力输出），layers 定深度序号，steps 定触发器（per_token、prefill、固定 offset、响应完成），consumes 声明无状态或有状态（均值池化、轨迹跟踪）；δ_p 用 within_steps(k) 界定分数落地前可多解码的 token 数，allow_drop 区分关键安全护栏与尽力遥测。</li>
+</ul>
+<h3>无需重建图的图内可重构捕获</h3>
+<ul>
+<li>钩子维度开关：HookPoint 核插在候选张量生产者之后；cudaStreamGetCaptureInfo 记录按 (kind, layer) 索引的 cudaGraphNode_t 句柄，图绑定到 cudaGraphExec_t；活跃层集合不变则原样运行，变化则只在上一次重放事件上同步再切换节点；禁用 HookPoint 彻底压住 D2D 复制、环预留与元数据写入。</li>
+<li>请求维度位置汇聚：每 HookPoint 读固定地址设备汇聚表（连续 (start, count) 行区间）；批量布局变化时一次异步 H2D 复制推更新表，纯解码序列复用旧表零 H2D 流量；C++ 后台导出器经主机映射元数据环把已完成槽位映射回 (request_id, token_pos)，无按层 Python 回调、无 GPU-CPU 同步屏障。</li>
+</ul>
+<h3>过载控制、图内回退与共享执行</h3>
+<ul>
+<li>预算定义：rows_h(t) 为步骤 t 在 HookPoint h 的汇聚行数，b_h 每行字节宽，R_free(t) 剩余环容量，r̂ 积压下移动平均排空速率，ŝ 平均步骤延迟，q(t) 已排队导出字节；c_p 为监视器 p 每次调用估计 CPU 成本，N 为工作线程核数。</li>
+<li>丢弃顺序：先跳无截止期的尽力探针，再跳带 within_steps(k) 的，按节省字节/CPU 从大到小；迟滞恢复窗口后按相反顺序恢复。</li>
+</ul>
+<h3>vLLM 上的实证基准与多智能体安全护栏</h3>
+<ul>
+<li>评估配置：单张 H100 + 32 CPU + 80 GB 主机内存；ShareGPT 提示词 64–8,192 token（平均 580），响应 4–1,024 token（平均 295），8,192 token 上限，128 MiB 环。</li>
+<li>16 探针压力表：Qwen-32B 中位 TPOT 峰值 2.6%（xMIx 31.3%）、中位 TTFT 3.8%（38.2%）；Llama-8B 中位 TPOT 3.8%（65.5%）、中位 TTFT 4.6%（73.4%）。</li>
+<li>导出器延迟对比：MISO 中位 TPOT 1.3%–2.1%、p99 TTFT &lt;1%；DMI 4.3%–8.7%（需 2,560 MiB 环），MIA 16 req/s 时 p99 TTFT 250%；32 req/s 时中位 TTFT：DMI 37%、MIA 45%、MISO 4%。</li>
+<li>案例基准：ControlValve 已见包装 94.4%/3.4%，未见 CFH 包装 42.4%/1.9%，未见 II + TK 包装 90.2%/8.4%；MISO 在全部五组里攻击检出率最高。</li>
+<li>隐状态直连的多智能体系统里，内部预填充探针即使没有中间自然语言 token 可交给文本护栏，也能继续工作。</li>
+</ul>
+<h3>架构权衡与生产经验法则</h3>
+<ul>
+<li>预填充设卡把打分重新耦合到 TTFT：关键预填充安全探针保持浅层（单层线性头或图内投影），多层 Transformer 探针（ACT-ViT）留给异步解码或完成路径。</li>
+<li>每步 cudaGraphNodeSetEnabled 要求图执行静止：活跃层掩码变化时必须等待上一次重放事件；把探针分组到共享锚定层（第 14、20、31 层）上减少层集合抖动。</li>
+<li>标定流量决定误报稳定性：AutoGen 上诚实标定流量从 12 条消息增到 183 条，未见任务误报率从 47%–51% 降到 6%–12%；诚实标定流量按工作流做版本管理，与探针权重同级。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>预填充安全门重新耦合 TTFT：异步解码监测零关键路径成本，预填充设卡必须等主机探针返回裁决。</li>
+<li>图内节点切换要求执行静止：层订阅飘忽不定、稀疏变化的短突发会引入主机端可执行对象等待。</li>
+<li>接收方预填充探针阈值对任务漂移敏感，误报稳定性依赖充足的诚实标定流量。</li>
+<li>未见 CFH 包装攻击检出率只有 42.4%，仍是短板；ACT-ViT 这类多层探针只适合异步路径。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>工作单元降级到观测粒度：按（请求、层、步骤）编译每步捕获计划，而不是按探针或按模型。</li>
+<li>零重建重配置：预捕获 HookPoint + cudaGraphNodeSetEnabled 切换 + 异步 H2D 汇聚表，图录制一次、每步只改掩码。</li>
+<li>有界环 + 图内投影回退：128 MiB 固定环兜底，带宽紧张时先把线性头翻进图内压成 4 字节分数，再紧才丢尽力探针，安全探针永不丢。</li>
+<li>主机共享执行：单份复制 + 向量化有状态更新 + 跨探针合并 XW 矩阵乘法，32 探针时 CPU 时间降 7.6 倍。</li>
+<li>部署经验：探针分组到共享锚定层减少层集合抖动；诚实标定流量按工作流版本化。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
