@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.240 Kimi K3.1 Pro预填充深挖:DWDP×DEP加上下文定速,每token从99.4降到52.9µs · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.240 Kimi K3.1 Pro预填充深挖:DWDP×DEP加上下文定速,每token从99.4降到52.9µs</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://juntian777.github.io/optimize-vllm/k31p-prefill-dwdp-dplb/">https://juntian777.github.io/optimize-vllm/k31p-prefill-dwdp-dplb/</a></div>
+<h1>No.240 Kimi K3.1 Pro预填充深挖:DWDP×DEP加上下文定速,每token从99.4降到52.9µs</h1>
+<ul>
+<li>原文：Scaling Kimi K3.1 Pro Prefill on Vera Rubin NVL72 with Hybrid DWDP + DEP and Optimized DPLB，Juntian Liu 个人博客</li>
+<li>原文链接：https://juntian777.github.io/optimize-vllm/k31p-prefill-dwdp-dplb/</li>
+<li>收藏日期：2026-12-11</li>
+<li>星级：4</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kimi K3.1 Pro、Vera Rubin NVL72、DWDP、DEP、DPLB、上下文定速、KDA、DSA、MoE、AgentX、vLLM、Dynamo、Mooncake</li>
+</ul>
+<h2>一句话要点</h2>
+<p>真实 AgentX 流量回放中，Kimi K3.1 Pro 预填充的每 token GPU 时间从 TP8 + DCP8 的 99.4 µs 经 DEP16 的 80.0 µs、DWDP8 × DEP8 的 67.3 µs 降到加优化负载均衡后的 52.9 µs，降幅 47% 且核函数速度基本没变，省下的几乎全是 GPU 互相等待的时间：DWDP 只分片约 68 GiB 稠密权重、专家留在 EP，让 DEP 从 16 卡缩回 8 卡，同步等待从每 token 34.6 降到 18.2 µs；DPLB 则发现 token 数均衡不等于工作量均衡，长上下文 DSA 层让短上下文 GPU 在每个 MoE 屏障前空等，于是调度器在 8,192 token 上限之外再加上下文工作量上限（上下文定速）、上限由 8 卡经 CPU all-reduce 共享队列总量统一算出、路由器按长短混合分发，等待占比从 23.1% 降到 8.6%。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>这是预填充布局选型的完整决策记录而非结果播报：四种布局（TP8 + DCP8、DEP16、DWDP8 × DEP8、DWDP16 × DEP16）逐个给出显存账、等待账与淘汰理由，旧配置为什么垫底、纯 DEP8 为什么装不下、纯 DWDP8 为什么不可行都算了具体的 GiB 与 µs。换模型时可直接套这套算账顺序。</li>
+<li>DWDP 的用法与提出方相反：TensorRT-LLM 把 DWDP 用在专家上，这里只分片稠密权重、专家留在 EP。判断标准是拷贝量与使用它的计算之比，稠密权重每 token 13 到 17 µs 拷贝流量只暴露 0.2 到 0.7 µs 等待，专家每层 10 GiB 以上拷贝必然落在关键路径。同一机制分片什么、不分片什么，由比值决定。</li>
+<li>DPLB 一节给出锁步系统均衡的正确提法：GPU 在每层之后相遇，不是一步一次，混合层结构（69 层只看 token 数的 KDA 加 24 层看上下文工作量的 DSA）让单一成本数字失效。按步总成本均衡（DeepSeek DeepInfer 的思路）在同构层模型上成立，在这里会把等待从 DSA 层搬到 KDA 层。两个数字同时对齐才是解。</li>
+<li>上下文工作量 n × (c + n/2) 与约 57k 缓存 token 交叉点是可迁移的量化工具：低于交叉点 token 数是公平的工作量度量，高于则上下文项接管。Agent 负载（每轮重发整段对话加几千新 token、上下文几万到五十万）恰好大面积落在交叉点之上，这解释了为什么按 token 路由在 Agent 场景系统性失效。</li>
+<li>调度器定速与路由器混合缺一不可的实证很干净：每 rank 自选上限的定速把等待从 23.1% 降到 13.7% 后停滞，共享上限加长短混合路由器才到 8.6%。队列内部的混合与队列之间的成分是两个问题，分别对应两个组件。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>四级台阶，收益几乎全是等待</strong>：每 token GPU 时间 TP8 + DCP8 为 99.4 µs、DEP16 为 80.0 µs、DWDP8 × DEP8 为 67.3 µs、加优化负载均衡为 52.9 µs，总体降幅 47%；DWDP16 × DEP16 为 52.1 µs，与之基本相同。各布局注意力时间接近、核函数速度相同，差异在等待，优化后 DWDP8 × DEP8 等待只剩 5.1 µs。</li>
+<li><strong>预填充并行必须先定</strong>：矩阵形状、每卡注意力头数、哪段通信能融进哪个核函数、chunk 大小与批上限、GPU 在等什么，全部随布局改变；按一种布局调完再切换，大半工作要重做。解码侧反而容易：要吞吐用宽 EP（受限于读专家权重），要低延迟用 TP。</li>
+<li><strong>第一个目标是追平上一代</strong>：K3 已在 Vera Rubin 上为 AgentX 调了很久，先追平 K3 的 AgentX 性能是故意定低的门槛，追不平说明基础环节还错着；之后再推进到瓶颈变成硬件。负载是 SemiAnalysis AgentX 真实编程智能体会话，每次请求重发整段对话再加几千新 token，提示词大部分已缓存，预填充主要在几万到五十万 token 长上下文之上算短 chunk。</li>
+<li><strong>TP8 + DCP8 实测垫底</strong>：K3 每层 MLA 全注意力，长上下文下注意力主导步时间，TP 切权重加 DCP 切 KV 划算；K3.1 Pro 93 层里 69 层是只看 token 数的 KDA 线性注意力、24 层是 DSA 稀疏注意力（索引器给每个缓存 token 打分、每 token 只关注得分最高的几千个），注意力不再主导步时间，TP 切小 GEMM 与每层集合通信、DCP 关键路径通信的成本却照付。四分之一模型（前 24 层真实权重）上 TP8 + DCP8 每卡每秒 32.2k token，纯 DEP16 为 45.2k，多 40%；完整模型真实轨迹 99.4 µs/token，其中切成八份、融合 all-reduce 的 GEMM 占 31.6 µs，每卡八分之一注意力头的 KDA 比持有全部头时慢三倍。</li>
+<li><strong>DEP 越小越好，但纯 DEP8 装不下</strong>：DEP 是数据并行注意力加专家并行，什么都不切、核函数保持高效，代价是全部 GPU 在每个 MoE 层互相等待且随 GPU 数增长；DeepSeek V4.1 Flash 上已确认预填充应跑小 DEP，从 DEP2 到 DEP4 不均衡损失的吞吐翻了一倍以上。纯 DEP8 每卡要放约 68 GiB 完整稠密权重加约 180 GiB 专家分片，再叠加草稿模型与运行时缓冲区，可用显存 278 GiB 的 GPU 上 KV 缓存一点空间都不剩。</li>
+<li><strong>DEP16 等待占 44%</strong>：DEP16 能装下、成绩 80.0 µs，但逐层时间线显示每步 44% 时间在等待：16 张 GPU 每步在全部 92 个 MoE 层相遇，GPU 越多越可能有一张抽到昂贵请求或持有热门专家。16 卡实例还难定尺寸，预填充与解码分开部署需速率匹配，合适的预填充量是一台半实例时，16 卡要么不够、要么半闲置。</li>
+<li><strong>纯 DWDP8 不可行账</strong>：DWDP（分布式权重数据并行，TensorRT-LLM 提出）让 GPU 保持数据并行、每卡只留权重一个分片，拷贝引擎提前两层经 NVLink 拉取缺失分片，计算核心不参与搬运，NVL72 全互联使之可行。但全部权重分片、专家也包括在内时，专家占模型大头，每层要往每卡拷贝 10 GiB 以上；藏住拷贝需每卡每步约 41k token，权重与暂存缓冲区之后显存只够约 16k，拷贝落在每一层关键路径上，KV 只剩 22 GiB。</li>
+<li><strong>DWDP8 × DEP8：只分片稠密权重</strong>：稠密权重（注意力、共享专家与投影，约 68 GiB）相对于使用它的计算很小，拷贝几乎完全能藏住：每 token 13 到 17 µs 拷贝流量中 GPU 实际等待只有 0.2 到 0.7 µs。专家留在 EP。结果 67.3 µs，比 DEP16 低 16%，核函数速度相同，收益全部来自等待：8 卡相遇而非 16 卡，同步等待从每 token 34.6 降到 18.2 µs；每卡保留约 54 GiB 给 KV，约为 TP8 + DCP8 的两倍；实例规模回到 8 卡。</li>
+<li><strong>藏住拷贝不等于免费</strong>：每次拷贝在一张 GPU 读 HBM、另一张写 HBM，与 MoE 的 token 交换共用同一条 NVLink，还在接近功耗上限的 GPU 上耗电。试过把专家在 GPU 对之间拆分时，被读取的那张 GPU 的 MoE 慢了约 5%，拷贝与 MoE 交换在抢 NVLink。稠密权重小得多、成本小得多，但仍不是零。</li>
+<li><strong>DWDP16 × DEP16 换 KV 容量</strong>：专家与稠密权重都摊到 16 卡，每卡持有 126 GiB 权重而非 202 GiB，KV 约 129 GiB 而非 54 GiB，16 卡合计约 2 TiB；预填充 GPU 自己的请求用不了这么多，大部分加入全部 GPU 共享的 KV 缓存池（与主机 DRAM 并列），轮次之间保留更多会话历史、更少长上下文重算，MiniMax M3.1 Flash 用的正是这一招。最终提交最高负载跑这种布局，那里 KV 容量先耗尽。配上优化负载均衡 52.1 µs 对 52.9 µs，性能基本相同：EP16 专家切得更细、每卡每步 8,192 token 时路由 MoE 略快，等 16 卡加每层稠密权重从另外 15 张拉取多花一点；代价是每实例又回到 16 卡。</li>
+<li><strong>按 token 均衡是完美的，等待仍占 23%</strong>：DPLB 由 Dynamo 路由器（为每个请求选 GPU）与每卡 vLLM 调度器（每步决定算排队请求的哪些部分）组成；会话 KV 在 Mooncake 共享池中，任意 GPU 能加载任意会话缓存前缀，路由器可自由把请求送到负载最低处。起点按 token 路由加每步填满 8,192 token，剖析中每卡每步恰好 8,192 token，等待仍占步时间 23%，且 84% 出现在 DSA 层之后。token 数是错误的工作量度量。</li>
+<li><strong>上下文工作量与 57k 交叉点</strong>：DSA 索引器要看会话每个缓存 token，c 个缓存 token 之上 n 个新 token 的 chunk 成本随 n × (c + n/2) 增长，称为上下文工作量，是二次的（全新 100k 提示词是全新 50k 的四倍）。逐层计时拟合成本函数：KDA 层固定项加每 token 一项，DSA 层固定项、每 token 一项、再加每单位上下文工作量一项；两项在约 57k 缓存 token 处相等，低于则 token 数是公平度量，高于则上下文项接管，AgentX 许多请求远高于此点。</li>
+<li><strong>按步总成本均衡在混合层上失效</strong>：给长上下文 GPU 更少 token、让每卡每步总成本相同，是 DeepSeek DeepInfer 的预填充均衡思路，每层注意力类型相同时每步总成本相同即每层相同。K3.1 Pro 混合两种层：长上下文 GPU token 变少后在 24 个 DSA 层变快，在 69 个 KDA 层也成了快的那张（KDA 成本只取决于 token 数），其他 GPU 改在那里等它。成本函数没问题，拖后腿的是把它压缩成每步一个数字；要去掉等待，每卡每步需要相同 token 数和相同上下文工作量。</li>
+<li><strong>上下文定速加共享上限</strong>：调度器在每步 8,192 token 上限之上再加上下文工作量上限，超长会话请求只拿到步的一小片、同一队列短请求填满其余，长请求总体不更慢、token 摊到更多步与其它工作混合。上限必须 8 卡相同：每步之后每卡经一次小 CPU all-reduce 分享队列两个数字（等待 token 数与上下文工作量），拿回总量后各算出下一步相同上限；后台运行、用上一步数字，GPU 不停下来等它。</li>
+<li><strong>长短混合路由器</strong>：定速只能混合已在队列里的工作，共享上限让等待下降后停滞在 13.7%（每 rank 自选目标的定速；配方默认 chunking 为 18.9%）。原因是成分失衡：一张 GPU 只持有少数超长会话、几乎没有短的，另一张上百个短请求在等，按 token 计数两者排队 token 数大致相同。路由器改规则：仍让 token 数接近，但新短请求去队列以长会话为主的 GPU、长请求去以短工作为主的 GPU，每卡两种工作都有排队，定速才能发挥作用。</li>
+<li><strong>等待 23.1% 降到 8.6%</strong>：两处改动后等待占步时间从 23.1% 降到 8.6%，每 token GPU 时间从 67.3 降到 52.9 µs。小例子说明机制：GPU 0 在 300k 会话上加 8k 新 token、GPU 1 八个各 1k 的短请求，token 数相同、KDA 层耗时相同，但每个 DSA 层 GPU 0 为每新 token 看约 300k 缓存 token、GPU 1 只看几千；改成各运行长会话一个 1k 切片加 7k 短工作，两个数字都对齐。</li>
+<li><strong>下一步是通用化</strong>：数字来自沿途实验，最终 AgentX 提交版本在此之上还有更多改动；清理后以通用形态带进开源 vLLM，负载均衡器要能用于任意 DP + EP 布局，DWDP 要能与 EP、TP、流水线并行组合而非特殊路径，成为通用省 HBM 手段。模型走向 5T 参数、显存压力只升。模型演进也有利：MiniMax-M4 把索引器键压缩 4 倍、主注意力无论上下文多长每查询固定读 2,048 个 token，注意力轻到这个程度，长上下文 DP 不均衡小得多，DEP 可能已是非常合适的选择。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>预填充先行：并行方式决定后续全部调优</h3>
+<ul>
+<li>全部实验在 Vera Rubin NVL72（72 卡同一 NVLink 网络、任意 GPU 可快速读其他 GPU 显存）上，负载 SemiAnalysis AgentX 真实编程智能体会话：每请求重发整段对话加几千新 token，预填充在几万到五十万 token 长上下文上算短 chunk。</li>
+<li>解码容易（吞吐用宽 EP、低延迟用 TP），预填充选择必须先做：矩阵形状、每卡头数、通信融合、chunk 大小与批上限、GPU 在等什么全随布局变，换布局重做大半调优。四级台阶 99.4、80.0、67.3、52.9 µs，降幅 47%，DWDP16 × DEP16 为 52.1 µs。</li>
+</ul>
+<h3>第一部分：选择并行方式</h3>
+<ul>
+<li>布局四步：验证 K3 旧配置、试纯 DEP、DWDP 只用在稠密权重、同一拆分放大 16 卡换 KV。第一个目标追平 K3 的 AgentX 性能，门槛故意定低。</li>
+<li>TP8 + DCP8 垫底：93 层 69 层 KDA 加 24 层 DSA，注意力不再主导步时间，TP 切小 GEMM 与集合通信、DCP 关键路径通信成本照付。四分之一模型 32.2k 对 DEP16 的 45.2k token/s/卡；完整模型 99.4 µs/token，融合 all-reduce 的 GEMM 占 31.6 µs，八分之一头的 KDA 慢三倍。</li>
+<li>DEP8 装不下（68 GiB 稠密加约 180 GiB 专家分片，278 GiB 可用显存无 KV 空间），DEP16 为 80.0 µs 但等待占 44%、92 个 MoE 层每步相遇，16 卡实例难与解码速率匹配。DEP 越小越好有 DeepSeek V4.1 Flash 实证（DEP2 到 DEP4 不均衡损失翻倍以上）。</li>
+<li>纯 DWDP8 不可行：专家每层拷贝 10 GiB 以上，藏拷贝需约 41k token/步/卡、显存只够约 16k，KV 只剩 22 GiB。DWDP8 × DEP8 只分片稠密权重：拷贝流量每 token 13 到 17 µs、实际等待 0.2 到 0.7 µs，67.3 µs，同步等待 34.6 降到 18.2 µs，每卡 KV 约 54 GiB。拷贝与 MoE 交换抢 NVLink，专家对拆实验中被读 GPU 的 MoE 慢约 5%。</li>
+<li>DWDP16 × DEP16：每卡权重 126 对 202 GiB，KV 129 对 54 GiB、合计约 2 TiB 富余加入共享池，最高负载提交用此布局；52.1 对 52.9 µs 基本相同，代价每实例 16 卡。</li>
+</ul>
+<h3>第二部分：在 8 张 GPU 之间均衡工作（DPLB）</h3>
+<ul>
+<li>DEP 注意力数据并行、MoE 层交换 token 是相遇点，92 个 MoE 层每步相遇 92 次，一张 GPU 注意力工作多、其余七张空等。DPLB 等于 Dynamo 路由器加每卡 vLLM 调度器；Mooncake 共享 KV 池让请求不必回原 GPU，路由自由。</li>
+<li>起点按 token 路由加每步 8,192 token，均衡完美而等待占 23%，84% 在 DSA 层之后。</li>
+<li>上下文工作量 n × (c + n/2) 二次增长，成本函数逐层拟合，DSA 两项约 57k 缓存 token 处相等。按步总成本均衡（DeepInfer 思路）在混合层失效：等待从 DSA 层搬到 69 个 KDA 层。每卡每步需相同 token 数加相同上下文工作量。</li>
+<li>上下文定速：8,192 token 上限外加上下文工作量上限，长请求切小片、短请求填满；上限经 CPU all-reduce 共享队列总量（等待 token 数加上下文工作量）统一算出，后台用上一步数字。路由器按长短混合分发补齐队列成分。等待 23.1%（按 token）到 18.9%（配方默认 chunking）到 13.7%（每 rank 目标定速）到 8.6%（共享目标定速加混合路由器），每 token 67.3 降到 52.9 µs。</li>
+</ul>
+<h3>下一步</h3>
+<ul>
+<li>清理改动、以通用形态进开源 vLLM：DPLB 用于任意 DP + EP 布局，DWDP 与 EP、TP、流水线并行组合成通用省 HBM 手段；5T 参数模型显存压力只升。</li>
+<li>注意力变轻使问题自然缩小：MiniMax-M4 索引器键压缩 4 倍、主注意力每查询固定读 2,048 token，DEP 对这类模型可能已足够合适。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>单模型单负载单硬件的工程记录：全部数字是 K3.1 Pro 在 Vera Rubin NVL72、AgentX 流量回放下的每 token GPU 时间，无其他模型、其他流量形态（如短上下文聊天、长生成）与非 NVL72 全互联拓扑的对照，DWDP 依赖任意 GPU 经 NVLink 互达，跨节点或 PCIe 拓扑下拷贝账完全不同。</li>
+<li>数字是沿途实验而非最终提交：最终 AgentX 提交版本在此之上还有更多改动，52.9 与 52.1 µs 不是提交成绩；四分之一模型外推（前 24 层）用于布局初筛，层混合比例相同但完整模型的草稿模型、运行时缓冲区等占用在外推中如何处理未展开。</li>
+<li>等待未清零且残差未拆：优化后等待仍占 8.6%（5.1 µs/token），剩余等待来自专家路由不均衡（热门专家）、步间抖动还是定速粒度，未按层再拆；路由器长短混合的判定阈值、共享上限的计算公式（由队列总量如何映射到上限）只给了机制未给参数。</li>
+<li>成本函数是拟合值：KDA 与 DSA 的固定项、每 token 项、每上下文工作量项系数未公布，57k 交叉点随 chunk 大小、索引器配置与硬件变化；上下文工作量 n × (c + n/2) 假设索引器全扫缓存 token，索引器本身若分块或近似，公式形态会变。</li>
+<li>DWDP 拷贝的二阶成本只点到为止：NVLink 争用给了专家对拆约 5% 一个数据点，功耗上限下拷贝耗电对计算频率的影响、拷贝引擎与 MoE 交换的优先级调度未量化；稠密权重 68 GiB 随模型结构（共享专家占比、投影维度）变化，分片收益的适用边界未划。</li>
+<li>与解码侧的联动未讨论：预填充实例 8 卡对 16 卡的速率匹配只提了定尺寸问题，DWDP16 × DEP16 富余 KV 入共享池对解码命中率与端到端延迟的收益未给数字；草稿模型在各布局下的显存与速度账只在 DEP8 装不下处提及。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>布局选型算账顺序：先读模型配置数层类型（多少层只看 token 数、多少层看上下文），再算每种布局的显存账（稠密权重、专家分片、暂存缓冲区、KV 余量）与等待账（相遇点个数乘参与 GPU 数），最后才测核函数。旧配置先实测再放弃，四分之一模型加真实权重是便宜的初筛手段。</li>
+<li>分片对象由拷贝计算比决定：权重分片加拷贝引擎预取（DWDP）用在拷贝量相对使用它的计算小的权重上（稠密权重 13 到 17 µs 流量只暴露 0.2 到 0.7 µs），用在拷贝量大的权重上（专家每层 10 GiB 以上）必然上关键路径。先算藏拷贝所需 token 数对显存能容 token 数，再决定分片范围。</li>
+<li>锁步均衡对齐每个同步点而非整步：混合层结构下把每步成本拆成多个独立数字（token 数、上下文工作量），逐个对齐；单一成本函数压缩成每步一个数字，只会把等待从一类层搬到另一类层。先按层拆等待来源（84% 在 DSA 层之后），再决定均衡的量。</li>
+<li>上下文工作量作调度货币：n × (c + n/2) 加交叉点（约 57k）判断何时 token 数失效；调度器双上限（token 上限加上下文工作量上限）切长请求、短请求填满，长请求总体不更慢。Agent 类长上下文短 chunk 负载可直接套。</li>
+<li>共享上限用后台 all-reduce：各 rank 分享队列总量（等待 token 数加上下文工作量）、本地算出相同上限，用上一步数字、GPU 不停等。需要全局一致参数又不能上关键路径时，这是通用形态。</li>
+<li>路由器管成分、调度器管混合：定速只能混合队列已有工作，队列成分失衡（全长或全短）时先改路由器按工作类型分发，再谈调度参数。等待停滞在 13.7% 时查队列成分而非继续调上限，是可复用的排查顺序。</li>
+<li>富余 HBM 入共享 KV 池：大实例布局（DWDP16 × DEP16）性能打平时，选型理由可以是容量而非速度，每卡多出的 KV 加入共享池保留会话历史、减少重算；最高负载段 KV 容量先耗尽时这一条决定布局。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
