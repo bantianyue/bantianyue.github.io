@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.233 韩松团队Evolving Infra:PD分离推理随Agent负载自适应,平均延迟最高降4.1倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.233 韩松团队Evolving Infra:PD分离推理随Agent负载自适应,平均延迟最高降4.1倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://arxiv.org/abs/2611.12304">https://arxiv.org/abs/2611.12304</a></div>
+<h1>No.233 韩松团队Evolving Infra:PD分离推理随Agent负载自适应,平均延迟最高降4.1倍</h1>
+<ul>
+<li>原文：Evolving Infra: Agent-Adaptive LLM Serving at Scale，Hao Kang、Weili Xu、Ziyang Li、Zheng Du、Hanchen Li、Tian Xia、Song Bian、Tushar Krishna、Huizi Mao、Ion Stoica、Song Han，arXiv 2611.12304</li>
+<li>原文链接：https://arxiv.org/abs/2611.12304</li>
+<li>收藏日期：2026-12-11</li>
+<li>星级：4</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Evolving Infra、PD 分离、Agent 负载、KV 缓存、Dynamo、SGLang、GB300、GLM-5.2、Kimi K2.6、阶段切换、共享主机内存 KV 池、分支引用计数</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Evolving Infra 把 PD 分离服务中的算力分配与 KV 缓存管理解耦：对称引擎让节点原地切换预填充/解码阶段，全部节点主机内存汇成的共享 KV 池让 KV 不随节点阶段走，集群级 KV 目录按活跃分支引用计数指导淘汰与路由；在线拟合区分缓存与未缓存 token 的迭代时间模型定 PD 切分。36 张 GB300 上服务 GLM-5.2 与 Kimi K2.6，相对 Dynamo 吞吐最高 2.73 倍、平均端到端延迟最高降 4.12 倍、P95 TTFT 最高降 13.92 倍，阶段切换平均 6.2 秒；负载构成漂移时吞吐仍是最佳静态切分的 1.28 倍，在线适配本身只花 0.3% 吞吐。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>这是 PD 分离从静态部署走向运行时自适应的完整系统设计：问题不在单个 kernel，而在规划器、路由器、内存池三个组件的信号与耦合方式，论文把三类低效逐一量化再逐一拆解。</li>
+<li>核心洞察可迁移：Agent 负载在 Agent 之间、随时间、单个 Agent 内部三重变化，最近访问不预测 KV 复用，359 秒子 Agent 调用后 98% 提示词命中，12 秒压缩后只剩 14%；KV 是否有用取决于是否仍有活跃分支引用它。</li>
+<li>解耦的工程形态具体可抄：对称引擎双阶段通吃、共享主机内存 KV 池、排队期间异步抓取、分支 ID 加版本号的引用计数，每一项都对应一个被量化的旧系统代价。</li>
+<li>规划器不用离线剖析：迭代时间模型区分缓存与未缓存 token，在线拟合、窗口平均工作量定切分、收益过两倍标准误才切换；对照之下离线剖析 256 张 GPU 上三小时 Claude Code 轨迹要花 10752 GPU 小时，且每种 Agent 负载都要重来。</li>
+<li>评估口径扎实：编码、数学、计算机使用三种 Agent 负载，36 张 GB300 实测并延伸到 256 张 GPU 与 3072 张 GPU 模拟，基线是生产框架 Dynamo 与最佳静态切分双对照。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>三类低效</strong>：现有 PD 分离系统服务 Agent 负载时，阶段切换代价高、算力需求估错、KV 复用判错。根源有二：算力分配与 KV 缓存管理耦合，引擎在本地状态里索引缓存 KV；规划器、路由器、内存池依赖队列深度、输入长度、访问历史等粗粒度信号，不能完整揭示 Agent 负载与上下文管理。</li>
+<li><strong>阶段切换的两种代价</strong>：Claude Code 轨迹测量中，Dynamo 每次切换平均花 681 秒重启 worker，期间节点退出服务；Arrow 原地切换不重启，却让被切换节点的 KV 不可达，34 次原地切换中损失 55.5% 的可用 KV 复用，Dynamo 错失 5.1%。</li>
+<li><strong>粗粒度信号估错需求</strong>：Dynamo 规划器与 Arrow 的吞吐分别比最佳静态切分（4.9 req/s）低 49% 与 65%。Arrow 按完整输入长度预测预填充时间、把缓存前缀算作工作，又对子 Agent 同时启动的短突发做出反应，从 6P3D 漂移到 8P1D、运行期间切换 34 次；Dynamo 跟随队列深度与解码 KV 利用率，长上下文让 KV 利用率居高不下，越过 4P5D 漂移到 2P7D。</li>
+<li><strong>静态切分也跟不上漂移</strong>：即使是最佳静态切分，在某些时段相对每个 10 分钟窗口的最佳切分也会损失最高 24% 的吞吐。负载构成随时间变化，一项 1170 万请求的产线研究发现用户触发的任务启动遵循工作日节律、自动触发的分布更均匀；生产服务中某模型请求平均输入长度从午夜到下午上升 13%，平均输出长度下降 18%。</li>
+<li><strong>路由与淘汰误判复用</strong>：SGLang Model Gateway 的缓存感知与粘性策略把 Agent 及其 fork 分支留在少数持有前缀的预填充节点上，P95 TTFT 达 27 秒与 34 秒；负载感知的 Dynamo KV 路由器把请求发到缺前缀的节点重算，P95 TTFT 65 秒；加共享内存池改为抓取前缀后升到 95 秒，因为池只在预填充开始时才把 KV 载入 GPU 内存。HiCache 的 LRU 淘汰丢弃等待工具、子 Agent 或用户的分支 KV，占 Dynamo 所损失 KV 复用的 39%。</li>
+<li><strong>解耦的总体结构</strong>：每个节点支持两个阶段，规划器在运行时重新指派阶段、无需重启；KV 驻留在由全部节点主机内存构成的共享池中，集群级 KV 目录记录引用每份副本的活跃分支数。池与目录都不绑定节点阶段，阶段切换后 KV 对全部节点仍然可读。</li>
+<li><strong>对称引擎</strong>：扩展 SGLang，用一个调度循环服务两个阶段，一套 KV 传输协议在任意两个节点之间双向移动 KV，复用 Mooncake 的 RDMA 传输。路由器在运行时分离预填充与解码：规划器重新指派节点阶段时，路由器改变路由到该节点的请求类型，引擎无需重启即可服务新阶段。</li>
+<li><strong>共享主机内存 KV 池</strong>：全部节点的主机内存（L2）汇成共享池，每节点把 KV 缓存到 GPU 内存（L1）并在两个阶段都写穿到自己的 L2；预填充节点经目录定位可复用 KV，RDMA 从对端节点 L2 拉取，不经独立存储层、避免额外副本；节点内多块 GPU 之间去重提高有效容量。解码节点只往池里写，经 GPU 到 GPU 传输从预填充节点接收每个请求的 KV。</li>
+<li><strong>排队期间异步抓取</strong>：与 HiCache 只在预填充期间逐层载入不同，Evolving Infra 在请求排队等待期间完成整个抓取，KV 从对端 L2 拉进自己的 L2、载入 GPU 内存并在预填充开始前广播到节点全部 GPU，抓取延迟与排队重叠而非加在预填充时间上。</li>
+<li><strong>阶段切换流程</strong>：规划器选定新切分时，路由器把待切换节点排队中的请求移到其当前阶段的其他节点，运行中请求原地跑完，随后节点切换阶段；切换节点的 KV 留在池中，整个切换过程中对全部节点保持可读。</li>
+<li><strong>KV 目录与分支引用计数</strong>：路由器维护集群级前缀树目录，记录每节点 GPU 与主机内存中的 KV 放置，并为每个节点上的每个块记录有多少活跃分支引用它。harness 给每个请求打分支 ID 并报告分支结束，路由器为每分支维护版本号、上下文被重写时递增；fork 或派生子 Agent 时给新分支复用的每个块加计数，追加 token 只给新块加计数，压缩重写则释放被丢弃块的计数并给新包含的块加计数，分支结束释放全部计数。</li>
+<li><strong>计数跟随 KV 传输</strong>：同阶段传输（P2P 或 D2D）移动分支的计数，目标持有当前版本后源节点释放；跨阶段传输（P2D 或 D2P）在两个节点上都保留计数，因为分支下一步需要两个阶段的副本。从解码切到预填充的节点重置计数以释放内存，切到解码的节点保留计数以保住 KV。每条活跃分支在每个阶段至多在一份副本上持有计数。</li>
+<li><strong>预填充迭代时间模型</strong>：区分未缓存 token 数 t_uc 与已缓存 token 数 t_c。一次预填充迭代耗时为固定成本加每未缓存 token、每 query-key 对、每恢复 token 三项线性项，其中一个请求计算 A = t_uc·t_c + t_uc(t_uc+1)/2 个 query-key 对；从主机内存恢复的 token 仍有小额剩余拷贝成本。对滑动窗口、线性与稀疏注意力同样成立，包括 GLM-5.2 的 DeepSeek 稀疏注意力（DSA）。</li>
+<li><strong>解码迭代时间模型</strong>：一次解码迭代耗时为固定成本加读取路由专家权重项加每运行中请求项；t_fwd·B 个 token 选中的专家比例为 φ(B) = 1 − (1 − k/E)^(t_fwd·B)，随运行中请求数 B 变化。读取 KV 的时间在 8 个或更多运行中请求时只改变迭代时间的 2%–7%，模型省略这一项。</li>
+<li><strong>在线拟合</strong>：服务开始时纯在线拟合，预热期间每节点以共置模式服务两个阶段，记录固定窗口内完成的预填充与解码工作量，用非负最小二乘为每节点拟合系数后冻结，从初始切分开始 PD 分离；之后只周期性重测随负载构成变化的平均新 token 数与恢复比例。受控测量中模型在拟合设置之外预测迭代时间的平均误差低于 7%，学习一分钟内收敛到低平均误差。</li>
+<li><strong>规划器定切分</strong>：每个规划窗口（T_win = 600 秒、m = 10 个切片）结束时按预测吞吐重新评估切分，集群吞吐取预填充与解码两阶段总吞吐的较小者。用窗口内平均工作量 w̄ 评估而非瞬时队列，w̄ 在子 Agent 与 fork 的短突发期间几乎不变；候选切分须平均收益超过两倍标准误才达标，多个达标时切到平均收益最大者，避免短突发触发切换。</li>
+<li><strong>淘汰策略</strong>：计数为零的块即没有活跃分支会复用的 KV，如被压缩替换的历史、已结束子 Agent 的上下文、同阶段传输留下的源副本。每节点按（计数是否为正、最后访问时间）升序淘汰，先按 LRU 顺序淘汰零计数块，没有零计数块剩余时才淘汰正计数块。</li>
+<li><strong>路由策略</strong>：异步抓取与上述淘汰让 KV 传输又快又省内存，路由器在预填充节点间平衡预测 TTFT：预测值含运行中批次剩余时间、排队请求服务时间、自身服务时间，并计入抓取超出等待的部分与抓取造成的重复副本；请求路由到预测 TTFT 最短的节点，该节点在等待期间从共享池抓取其 KV。</li>
+<li><strong>实验设置</strong>：九个 4×GB300 节点、共 36 张 GB300，TP4 服务 GLM-5.2（Putnam、Claude Code）与 Kimi K2.6（OSWorld、负载漂移运行），NVFP4 量化配 FP8 KV 缓存，MTP 推测解码；每节点主机内存缓存的 KV token 数是 GPU 内存的 4 倍。30 分钟预热不计入测量，平稳运行固定并发服务一种负载一小时，三种负载各测三个并发水平。基线为 Dynamo v1.5.1 与最佳静态切分，两者都从 6P3D 起步，基线用 SGLang Model Gateway 缓存感知预填充路由加轮询解码路由、带 LRU 淘汰的 HiCache。</li>
+<li><strong>平稳负载结果</strong>：相对 Dynamo，吞吐 1.10–2.73 倍，KV 复用损失降低 81%–95%，平均端到端延迟降低 1.15–4.12 倍，P95 TTFT 最高降低 13.92 倍；在每种负载最低并发下，吞吐是最佳静态切分的 0.98–1.38 倍。九个设置平均一次阶段切换 6.2 秒内完成且节点持续服务，比 Dynamo 重启短 100 倍以上，后者平均花 754 秒且全程让节点退出服务。</li>
+<li><strong>切分随负载而变</strong>：规划器为 Claude Code 选 3P6D 至 4P5D、为 OSWorld 选 8P1D，偏解码的 Putnam 只保留一到两个预填充节点以最大化吞吐，代价是 224 与 288 个 Agent 时 P95 TTFT 高于 Dynamo，但平均端到端延迟仍降低。Evolving Infra 平均每次运行只切换 2.0 次，Dynamo 规划器切换 3.6 次且在测量时段的 41%–100% 偏离最佳静态切分。开环到达下能承受的到达率是最佳静态切分的两倍。</li>
+<li><strong>KV 管理收益</strong>：相对 Dynamo，Claude Code 与 OSWorld 上 P95 TTFT 降低 3.25–13.92 倍；Claude Code 上负载最重的预填充节点排队时间是平均节点的 1.75–1.85 倍，缓存感知路由下是 2.29–2.61 倍。Dynamo 的 LRU 淘汰占其 Claude Code 上 KV 复用损失的 34%–46%，其无缓存 KV 预填充的提示词 token 比例最高是 Evolving Infra 的 2.99 倍。</li>
+<li><strong>负载构成漂移</strong>：三小时运行依次服务 288 个并发 Putnam Agent、144 个 Putnam 与 72 个 OSWorld Agent、144 个 OSWorld Agent，需求向预填充漂移。Evolving Infra 的 PD 切分追踪每个 10 分钟窗口的最佳切分，OSWorld 时段稳定在 8P1D；相对 Dynamo 与最佳静态切分，平均端到端延迟分别降低 2.15 倍与 1.33 倍，P95 TTFT 分别降低 3.58 倍与 1.88 倍，吞吐分别是 2.14 倍与 1.28 倍，每个时段吞吐最高。</li>
+<li><strong>消融与成本</strong>：126 个并发 Agent 服务 Claude Code，从 3P6D 到 6P3D 四个初始切分出发平均端到端延迟变化至多 1.8%，规划器都收敛到 4P5D。基础设施加 KV 复用感知淘汰与路由单独就能在相同 4P5D 切分下达到最佳静态切分 1.37 倍吞吐；异步 KV 抓取单独达到上游 SGLang 1.12 倍吞吐，把预填充节点空闲时间从 23.6% 降到 14.4%；与相同切分缓存感知路由相比 KV 复用损失 0.7% 对 2.4%、每请求少预填充 31% 的未缓存提示词 token。最佳静态切分下启用在线阶段切分适配只让吞吐降低 0.3%。</li>
+<li><strong>规模延伸</strong>：收益在 256 张 GB300 GPU 上成立，在模拟的 3072 张 GPU 上也成立；预填充与解码使用不同并行方式时阶段切换依然很快。系统实现已开源。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>1引言</h3>
+<p>Agent 负载占 LLM 推理份额大且仍在增长，连续请求共享长前缀带来 KV 复用机会，但未缓存输入与生成输出量因任务、harness、模型而异，负载构成随时间漂移，单个 Agent 内部的压缩、fork、子 Agent 又改变后续请求能复用哪些前缀。现有 PD 分离系统的规划器、路由器、内存池暴露三类问题：阶段切换代价高、算力需求估错、KV 复用判错，源于算力分配与 KV 缓存管理耦合、组件依赖粗粒度信号。Evolving Infra 以解耦基础设施、Agent 自适应算力分配、Agent 自适应 KV 缓存管理三点贡献回应，36 张 GB300 上相对 Dynamo 平均端到端延迟与 P95 TTFT 分别最高降低 4.1 倍与 14 倍。</p>
+<h3>2背景</h3>
+<p>负载构成一侧：OSWorld 计算机使用 Agent 每步追加截图、偏预填充，Putnam 数学 Agent 每请求生成长推理轨迹、偏解码，最佳 PD 切分因负载而异且随时间漂移。上下文管理一侧：fork 复用当前上下文开新分支，子 Agent 以新上下文开独立分支，压缩用摘要替换历史后被替换历史的 KV 立即无用，等待工具或子 Agent 的分支 KV 长时间闲置却仍会被复用，GitHub Copilot 连续轮次间隔中位数 172 秒。系统一侧：vLLM 与 SGLang 默认启动时定死引擎阶段并在本地索引 KV，规划器切换代价高且跟随粗粒度信号，路由器在缓存局部性与负载均衡间取舍，HiCache 等内存池只在预填充开始时载入抓取的 KV、按 LRU 淘汰并留下重复副本；Continuum、ThunderAgent 等 Agent 感知系统保留等待中 Agent 的 KV，但假设上下文只增长、不追踪传输重复副本。</p>
+<h3>3动机</h3>
+<p>测试床为九个 4×GB300 节点 TP4 服务 GLM-5.2，90 个并发 Agent 回放 Claude Code 轨迹一小时。阶段切换：Dynamo 平均 681 秒重启，Arrow 原地切换损失 55.5% 可用 KV 复用。算力需求：Dynamo 规划器与 Arrow 吞吐比最佳静态切分 4.9 req/s 分别低 49% 与 65%，一个漂移到 8P1D 切换 34 次，一个漂移到 2P7D。KV 复用：缓存感知与粘性路由 P95 TTFT 27 秒与 34 秒，负载感知路由 65 秒，加内存池抓取反而 95 秒，LRU 淘汰造成 Dynamo 所损失 KV 复用的 39%。三节分别给出解法需求：不用重启的双阶段引擎加任一阶段可读的 KV 池、刻画 KV 复用后平均工作量的模型、能隐藏抓取延迟并跟随上下文管理的淘汰与路由。</p>
+<h3>4解耦且Agent感知的基础设施</h3>
+<p>对称引擎扩展 SGLang，一个调度循环服务两个阶段，一套 KV 传输协议经 Mooncake RDMA 在任意两节点间双向移动 KV，路由器运行时分离预填充与解码，规划器改派阶段时只改路由类型。共享主机内存 KV 池把全部节点 L2 汇成一池，写穿、RDMA 直读对端 L2、节点内去重，解码节点只写不读池；抓取在排队期间整段完成并广播到节点全部 GPU；切换时排队请求迁移、运行中请求原地跑完、KV 全程可读。集群级 KV 目录是记录放置的前缀树，每块带活跃分支引用计数，靠分支 ID 与版本号跟随 fork、子 Agent、追加、压缩、分支结束更新，计数随同阶段传输移动、跨阶段传输双保留，每条活跃分支每阶段至多在一份副本上持有计数。</p>
+<h3>5 Agent自适应的算力分配与KV缓存管理</h3>
+<p>迭代时间模型基于 kernel 串行执行与 roofline 两前提：预填充模型区分缓存与未缓存 token，含 query-key 对数项与恢复 token 项；解码模型含专家选中比例 φ(B) 与每运行中请求项，省略只影响 2%–7% 的 KV 读取项。由迭代时间导出每请求占用节点时间与节点吞吐，系数服务开始时纯在线拟合、非负最小二乘、预热后冻结，预测平均误差低于 7%。规划器在 600 秒窗口、10 个切片上用平均工作量评估各切分吞吐，候选收益过两倍标准误才切换。淘汰先零计数后正计数、组内 LRU；路由按含队列、服务、抓取超额与重复副本的预测 TTFT 选最短节点，等待期间异步抓取。</p>
+<h3>6实验</h3>
+<p>PutnamBench 上 mini-SWE-agent、OSWorld 2.0 上 Anthropic 计算机使用 Agent、真实用户 Claude Code 轨迹用 Trie 回放器保留间隔与前缀共享；GLM-5.2 与 Kimi K2.6 以 NVFP4、FP8 KV 缓存、MTP、TP4 运行在 36 张 GB300 上。平稳负载相对 Dynamo 吞吐 1.10–2.73 倍、平均端到端延迟降 1.15–4.12 倍、P95 TTFT 最高降 13.92 倍、KV 复用损失降 81%–95%，阶段切换平均 6.2 秒对 Dynamo 重启 754 秒。负载从数学转向计算机使用时切分追踪每 10 分钟窗口最佳切分，吞吐为 Dynamo 的 2.14 倍、最佳静态切分的 1.28 倍。消融显示对初始切分不敏感（延迟变化至多 1.8%）、基础设施与 KV 管理单独达最佳静态切分 1.37 倍吞吐、在线适配只花 0.3% 吞吐，省掉每种负载 10752 GPU 小时量级的离线剖析。</p>
+<h3>7结论</h3>
+<p>算力分配与 KV 缓存管理解耦后，阶段切换从分钟级重启变成秒级原地改派；在线拟合的迭代时间模型与分支引用计数分别让切分与淘汰路由跟随 Agent 负载和上下文管理。36 张 GB300 上切换平均 6.2 秒、吞吐最高达 Dynamo 的 2.73 倍、平均端到端延迟最高降 4.12 倍，漂移负载下相对 Dynamo 与最佳静态切分延迟分别降 2.15 倍与 1.33 倍，收益在 256 张 GPU 与模拟 3072 张 GPU 上成立。</p>
+<h2>局限</h2>
+<ul>
+<li>依赖 harness 配合：分支引用计数要求 harness 给每个请求打分支 ID、报告 fork、子 Agent 与分支结束，上下文被压缩重写也要能被路由器察觉；不提供这些信号的接入方拿不到淘汰与路由的全部收益，论文未讨论信号缺失或不准确时的降级行为。</li>
+<li>模型与硬件口径集中：实测是 GLM-5.2 与 Kimi K2.6 两个 MoE 模型、NVFP4 加 FP8 KV 缓存、TP4、GB300 节点，主机内存 KV 容量为 GPU 内存 4 倍；稠密模型、不同并行方式、主机内存更紧的部署下，迭代时间模型形式与收益量级未逐项验证，正文只称预填充与解码不同并行时切换依然很快。</li>
+<li>Putnam 上以 TTFT 换吞吐：偏解码负载下规划器只保留一到两个预填充节点，224 与 288 个 Agent 时 P95 TTFT 高于 Dynamo；以尾延迟为 SLO 的服务不能直接照搬以吞吐为目标的切分判据。</li>
+<li>最佳静态切分对照范围有限：只在每种平稳负载的最低并发、漂移运行与消融中与最佳静态切分比较，且平稳最低并发下吞吐为其 0.98–1.38 倍，下限略低于静态最佳；高并发下相对静态最佳的差距未报告。</li>
+<li>轨迹回放与真实服务的差距：Claude Code 用 Trie 回放器固定输出长度与工具调用时长，Putnam 与 OSWorld 是基准任务；开环到达、256 张 GPU、3072 张 GPU 模拟在附录，正文数字以固定并发闭环回放为主，真实产线到达过程与多租户混部下的表现未展开。</li>
+<li>基线覆盖不全：未与 SGLang 的运行时角色切换比较（其拒绝两个模型都在用的推测解码），Llumnix 无法在 GB300 节点的 Arm CPU 上运行，Arrow 代码不公开、用其规划器与调度器在对称引擎上重实现；与这些系统的直接对照缺失。</li>
+<li>计数与目录的开销未量化：集群级前缀树目录、每块引用计数、KV 事件更新在更大规模与更高请求率下的路由器开销与一致性代价，正文未给出数字；3072 张 GPU 为模拟结果。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>先解耦再自适应</strong>：阶段切换贵、路由在局部性与均衡间取舍，根源是 KV 绑定节点阶段；把 KV 放进与阶段无关的共享池、引擎做成双阶段对称，切换、路由、淘汰才有运行时调整的空间。任何 PD 分离系统做动态切分前先检查这层耦合。</li>
+<li><strong>用活跃分支引用计数替代 LRU 判复用</strong>：KV 是否会被复用取决于是否仍有活跃分支包含它，不取决于访问新近程度；分支 ID 加版本号跟随 fork、压缩、结束更新计数，零计数先淘汰，直接清掉被替换历史、已结束子 Agent 上下文与传输重复副本。</li>
+<li><strong>迭代时间模型区分缓存与未缓存 token</strong>：预填充时间按未缓存 token、query-key 对数 A = t_uc·t_c + t_uc(t_uc+1)/2、恢复 token 三项建模，解码按专家选中比例 φ(B) 建模，系数在线非负最小二乘拟合；按完整输入长度估预填充工作是规划器高估预填充需求的常见错误。</li>
+<li><strong>用窗口平均工作量而非瞬时队列定切分</strong>：平均工作量刻画负载本身，在子 Agent 与 fork 短突发期间几乎不变；候选切分收益过两倍标准误才切换，把短突发与持续漂移分开，避免为突发付切换代价。</li>
+<li><strong>抓取与排队重叠</strong>：远程 KV 在请求排队等待期间整段抓取、载入并广播，而不是预填充开始时逐层载入；这一步把内存池从抬高 TTFT（65 秒升到 95 秒）变成支撑负载均衡路由的前提。</li>
+<li><strong>路由按预测 TTFT 而非缓存命中</strong>：预测值把队列、服务时间、抓取超额与重复副本一起计入，选最短者；缓存感知路由把热门前缀的节点压成瓶颈，负载最重节点排队时间可达平均的 2.29–2.61 倍，预测 TTFT 路由降到 1.75–1.85 倍。</li>
+<li><strong>计数随传输走的规则</strong>：同阶段传输移动计数、跨阶段传输双保留、解码切预填充重置计数而切解码保留计数，保证每条活跃分支每阶段至多一份副本持有计数，重复副本因此可被识别和优先淘汰。</li>
+<li><strong>在线适配的成本账</strong>：最佳切分下启用在线适配只花 0.3% 吞吐，换掉每种负载上万 GPU 小时的离线剖析；评估自适应机制时把适配自身开销与离线调参成本放在同一张账上。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
