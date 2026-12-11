@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.237 阿里Weave:MoE Megakernel按路由运行时调度warp,快MegaMoE 1.30倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.237 阿里Weave:MoE Megakernel按路由运行时调度warp,快MegaMoE 1.30倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://arxiv.org/abs/2611.27765">https://arxiv.org/abs/2611.27765</a></div>
+<h1>No.237 阿里Weave:MoE Megakernel按路由运行时调度warp,快MegaMoE 1.30倍</h1>
+<ul>
+<li>原文：Weave: Routing-Adaptive Runtime Warp Scheduling for MoE Megakernels，Ziyu Huang、Yangjie Zhou（共同一作）等，上海交通大学、新加坡国立大学、复旦大学、阿里巴巴集团、上海 TokMach，arXiv 2611.27765</li>
+<li>原文链接：https://arxiv.org/abs/2611.27765</li>
+<li>收藏日期：2026-12-11</li>
+<li>星级：4</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、MoE 架构、Weave、Megakernel、warp 调度、专家并行、MegaMoE、DeepGEMM、成本模型、SM103、SM90、CDNA3、EPLB</li>
+</ul>
+<h2>一句话要点</h2>
+<p>专家并行下每块 GPU 的通信量与计算量随路由结果各自独立变化，编译期定死的 warp 分工对不上负载；Weave 在运行时按路由统计重排 MoE megakernel 内的 warp，空间上在 SM 与 warp 两个粒度调通信与计算的 warp 比例、同一 GPU 内不同 SM 可跑不同比例，时间上头部全部 warp 一起 pull 输入、中部把输出 scatter 选择性交给空闲的通信 warp、尾部逐 token 就绪即 reduce，启动时由设备端成本模型用 1.86 到 3.65 µs 为每块 GPU 联合选定两套调度，EP8 下 8 张 SM103 相对 DeepGEMM-MegaMoE 几何平均快 1.30 倍（最高 1.97 倍），8 张 SM90 快 1.24 倍（最高 1.72 倍），EP16 下 16 张 CDNA3 相对最快官方 RCCL 加 AITER 基线快 1.44 倍（最高 2.87 倍）。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>问题定位精确到 warp 粒度：已有 megakernel 能动态解决算子间 tile 就绪，但硬件资源调度要么拆整块 SM 让通信 SM 的 Tensor Core 闲置，要么像 MegaMoE 在 SM 内共享 warp 却把分工定死在编译期。Weave 把「运行时在 SM 内部调度 warp」这一空格补上，空间与时间两维一起做。</li>
+<li>气泡被量化到 warp-time 占比：MegaMoE 头、中、尾三段气泡在 S 不超过 1K 时浪费 32.8% 到 34.1% 的 warp-time，20K 时仍浪费 15.8%。每段气泡对应一个时间调度动作，收益来源可逐项核对，消融也证明静态默认甚至不如基线。</li>
+<li>成本模型是可迁移的解析式：路由计数（各本地专家 token 数、pull 与 scatter 计数）加校准过的硬件参数（链路峰值、每 warp 带宽、HBM 带宽、Tensor Core 吞吐、epilogue 写回带宽），在设备端 1.86 到 3.65 µs 联合选出空间比例与 scatter 路径，SM103 上选择误差 2.6%、SM90 上达到 oracle 的 99.5%。运行时自适应不必回主机。</li>
+<li>三平台同一套设计：SM103、SM90、CDNA3 的取舍差异被写进模型（TMEM 解耦时 MMA 与 epilogue 重叠取 max，共享寄存器时串行相加），不是单平台调参，跨架构的 warp 角色划分方法可直接对照自家 kernel。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>负载分化的根源</strong>：专家并行下，一个 token 在同一目标 GPU 上选了多个专家时，分发只传一次输入，每个专家却各做自己的 GEMM，于是去重后的输入通信量与逐专家计算量随路由各自独立变化。MiniMax-M3（S=4K，EP8）的每 GPU 需求显示，分发输入按目标 GPU 去重，GEMM 工作量随 token 与专家的配对数增长，两者形成不同的每 GPU 分布。</li>
+<li><strong>已有方案的两个局限</strong>：不拆分的 SGLang 把算子跨 kernel 串行执行；粗粒度方案在编译期拆分整块 SM（NanoFlow、DeepEP、FlashMoE）或在运行时拆分（mKernel），通信 SM 的 Tensor Core 只能闲置；MegaMoE 在每块 SM 内共享通信与计算 warp，却把 warp 调度定死在编译期，无法适配负载，warp 还会空转。两个局限一起解决，需要在运行时调度 SM 内部的 warp。</li>
+<li><strong>空间调度：warp 比例</strong>：Weave 按运行时需求逐 GPU 在通信（comm）与计算/epilogue（epi）之间划分 warp，让每块 SM 或 CU 上的 Tensor Core 或 Matrix Core 控制 warp 始终活跃，只在其余 warp 间挪动角色。跨 SM 看，同一 GPU 的不同 SM 可跑不同 warp 比例，每个常驻 CTA 把自己的硬件 SM 编号与成本模型给出的阈值比较，在两种 SM 内比例间二选一，细粒度控制全 GPU 通信 warp 数 Nc，不必成倍增加 kernel 变体。跨 GPU 看，点对点队列把发送方与接收方的 warp 数解耦，每块 GPU 可按本地路由统计独立选择空间调度 r。</li>
+<li><strong>空间取舍随架构而变</strong>：SM103 上每 SM 16 个 warp，（comm, epi）取 (4, 8) 或 (8, 4)，专用 TMEM 把 MMA 与 epilogue 写回解耦，多给 comm warp 主要牺牲 epi 带宽；SM90 上每 SM 20 个 warp，（comm, math）取 (2, 16) 或 (10, 8)；CDNA3 上每 CU 8 个 wave，（comm, math）取 (0, 8) 或 (4, 4)；后两者共享累加器，多给 comm warp 就减少可用于 GEMM 的 math warp 或 wave。精度上 SM103 用 FP8/FP4，SM90 与 CDNA3 用 FP8/BF16。</li>
+<li><strong>带宽饱和的实测依据</strong>：SM103 上 pull 带宽在 888 个 warp 时于 780 GB/s 饱和；通信 warp 总数固定在 128 到 512 个时，每 SM 放 4 到 32 个 warp，带宽变化不到 1%，即通信带宽随通信 warp 总数增长，与这些 warp 落在多少块 SM 上无关。与此同时，每 SM 的 epilogue warp 从 4 个增到 8 个、12 个，epilogue 吞吐从 4.6 升到 5.6、6.8 TB/s，决定 GEMM 累加器的排空速度与整体吞吐。</li>
+<li><strong>静态时间调度的三段气泡</strong>：把 GPU warp-time 定义为启动 warp 总数乘以层时长，SM103 上头部阶段 GEMM warp 等输入停滞 24.3 到 36.2 µs，S 不超过 1K 时浪费 11.0% 到 12.7% 的 warp-time，20K 时浪费 3.7%；中部阶段 pull 一结束通信 warp 就闲置，S 不超过 1K 时浪费 15.3% 到 16.9%，S 不小于 4K 时浪费 7.9%，输出 scatter 由 epilogue warp 承担；尾部阶段 MegaMoE 在 top-k reduce 前强制全 GPU 屏障，快 GPU 等慢 GPU，屏障之后也只有 epilogue warp 执行 reduce，其余 warp 全部闲置，再浪费 4.1% 到 6.2%。合计三段气泡在 S 不超过 1K 时浪费 32.8% 到 34.1%，4K 时 25.1%，8K 时 21.2%，20K 时 15.8%。把 scatter 卸载给空闲通信 warp 有交接开销，小 S 时吃亏、大 S 时可忽略：S=128 时 epilogue scatter 胜出，20K 时通信 scatter 胜出，没有哪种静态选择够用。</li>
+<li><strong>时间调度：动态 warp 角色</strong>：warp 通过 atomicAdd 从全局队列领取任务。头部阶段全部 warp 先一起 pull 远程输入；setmaxnreg 给不同 warp 组分配不同的寄存器预算（SM103 上 TMA/MMA、comm、epi 分别为每线程 72、168、208 个寄存器），Weave 为每种预算各编译一份 pull 例程，寄存器多的 warp 能保持更多在途加载而不溢出；pull 满预设 token 数后，TMA、MMA 与 epi warp 转去做 GEMM，comm warp 继续 pull 剩余输入。中部阶段在两种 scatter 间选择：epilogue scatter 直接写出输出、没有交接开销；comm scatter 由已空闲的 comm warp 经全局队列领取就绪输出，在 GEMM 进行的同时经共享内存流式送出。尾部阶段不用全 GPU 屏障，在本地跟踪逐 token 到达计数，某个 token 的 k 个专家输出一到齐就开始 reduce 它；每个 warp 组一空闲就经全局队列加入 reduce，还沿隐藏维 N 切分每个 token，让全部 warp 都有活干。</li>
+<li><strong>成本模型：路由统计加硬件参数</strong>：启动时每块 GPU 上由 CTA 0 读取路由计数（各本地专家的 token 数 me、总数 M、pull 计数 Din、scatter 计数 Mout），给每个候选组合（r, s）打分，s 为 scatter 路径（epi 或 comm）。链路带宽随 warp 数线性增长直至理论峰值 Blink，pull 与 scatter 时间分别为 Tpull(Nc) = Din·H·ba / min(Blink, Nc·bpull) 与 Tscat(N) = Mout·H·bo / min(Blink, N·bscat)。每个本地专家在 GEMM0（H×2I）与 GEMM1（I×H）上共持有 3HIbw 字节权重，每行 6HI FLOPs；tile 高度为 BM(r) 时，me 个 token 组成 Ke(r) = ⌈me/BM(r)⌉ 个 tile 并填充到 BM(r) 行，Fgemm(r) = Σe Ke(r)·BM(r)·6HI，Vmem(r) = Σe Ke(r)·3HIbw + Mba(H+I)。主循环时间 Tmma(r) = max(Vmem(r)/Bmem, Fgemm(r)/Ptc(r))，epilogue 写出 Vepi = M(baI + boH) 字节，用时 Tepi(Ne) = Vepi/Bepi(Ne)。SM103 上 TMEM 让 MMA 与 epilogue 排空重叠，Tcomp(r) = max(Tmma(r), Tepi(Ne))；SM90 与 CDNA3 共享寄存器使两者串行，Tcomp(r) = Tmma(r) + Tepi(Ne)，且 Nc 越大 BM(r) 被迫越小，Ke(r) 升高、Ptc(r) 降低。时间上 T(r, epi) = max(Tpull(Nc), Tcomp(r) + Tscat(Ne))，T(r, comm) = max(Tpull(Nc) + Tscat(Nc), Tcomp(r) + Thoff)，Thoff 为 comm scatter 同步开销。CTA 0 在设备端选出使 T(r, s) 最小的组合，空间与时间联合评估，因为两者互相影响对方的进度。</li>
+<li><strong>成本模型精度与开销</strong>：SM103 上离线选定的固定配置在 48 个负载上相对 MegaMoE 几何平均 1.301 倍，穷举 oracle 为 1.332 倍，平均选择误差 2.6%（几何平均 2.4%），48 个中 38 个精确命中；SM90 上固定选择达到 oracle 的 99.5%（1.164 对 1.170 倍），48 个中 32 个精确命中、41 个误差在 1% 内，kernel 内选择达到 99.3%（1.162 倍）。CTA 0 成本模型执行时间中位数在 SM103 上 3.65 µs（3.58 到 4.29 µs），SM90 上 1.86 µs（1.86 到 1.92 µs），CDNA3 上 3.00 µs（3.00 到 3.36 µs），与 S 无关，S 从 32 到 20K 延迟都平坦。端到端开销在 SM103 上被隐藏（-0.08 µs，配对正负 1.3%），SM90 上中位数增加 0.6 µs（0.1%）。</li>
+<li><strong>SM103 结果</strong>：30 个负载中 Weave 全部胜过 DeepGEMM-MegaMoE（1.05 到 1.97 倍，几何平均 1.30 倍）、FlashInfer（1.11 到 2.76 倍，1.40 倍）与逐负载最快基线（1.05 到 1.97 倍，1.22 倍）。加速比随 S 增大：小 S 受 HBM 与延迟限制，静态 epilogue scatter 足够；S 不小于 8K 的 12 个负载上 MegaMoE 卡在 epilogue scatter，Weave 用通信 warp 在 GEMM 之下流式 scatter，达到 1.18 到 1.97 倍（几何平均 1.55 倍）。相对 SGLang 快 2.15 到 8.81 倍（几何平均 4.28 倍）、mKernel 2.48 到 4.96 倍（3.26 倍）、FlashMoE 2.69 到 5.29 倍（3.62 倍）、NanoFlow 2.03 到 13.04 倍（5.00 倍）、Graph+PDL 1.82 到 3.00 倍（2.30 倍）；关掉 PDL 延迟平均只变 -0.5%，因为 CUDA Graph 与 PDL 只能隐藏启动开销与序言，跨流重叠独立 kernel 只能按 SM 粒度划分，浪费通信 SM 的计算。</li>
+<li><strong>SM90 与 CDNA3 结果</strong>：SM90 上 30 个负载全部胜过 MegaMoE（1.01 到 1.72 倍，几何平均 1.24 倍：S 不超过 128 时 1.37 倍，S=1K 时 1.38 倍，S 不小于 8K 时 1.06 倍）、FlashInfer（1.03 到 3.28 倍，1.95 倍）与最快基线（1.01 到 1.61 倍，1.21 倍）。与 SM103 不同，SM90 在 S 不超过 1K 时收益大于 S 不小于 8K，源于其计算与 NVLink 之比更低（每 GB/s 对应 0.92 对 12.6 TFLOPS）：S 不小于 8K 时 SM103 受 NVLink 限制（收益 1.55 倍），SM90 受计算限制，MegaMoE 的 Tensor Core 利用率已达 85.0%（收益 1.06 倍）；S 不超过 1K 时 SM90 的 Tensor Core 利用不足，Weave 消掉 warp 调度气泡，拿到 1.37 到 1.38 倍。16 张 CDNA3 上 EP16，30 个负载胜过全部官方基线：相对 AITER-1stage 1.01 到 3.41 倍（几何平均 1.43 倍，25 个已验证单元格），相对双阶段 vLLM 1.13 到 2.99 倍（1.67 倍），相对逐负载最快基线 1.01 到 2.87 倍（1.44 倍：S 不超过 128 时 1.91 倍，1K 时 1.20 倍，S 不小于 8K 时 1.19 倍）。RCCL 加 AITER 把分发、fused_moe 与合并 kernel 串行；把整层融合、让节点间 GDA RDMA 与节点内 xGMI 和每 CU 8 个 wave 的 Matrix Core GEMM 及协作式尾部 reduce 重叠，S 不小于 8K 时仍保持 1.19 倍（最高 1.50 倍）。</li>
+<li><strong>端到端性能</strong>：8 张 SM90 上相对 MegaMoE，解码（S=128，4K 上下文）加速 1.04 到 1.12 倍（几何平均 1.08 倍），预填充（S=16K）最高 1.02 倍（几何平均 1.01 倍）。解码收益更大，因为 MoE 占解码延迟的 59% 到 75%；预填充中注意力占 40% 到 67%，SM90 的 Tensor Core 已饱和。逐模型看解码加速为 Qwen3.8-2.4T 1.09 倍、Qwen3.5-397B 1.07 倍、Qwen3.5-122B 1.08 倍、MiniMax-M3 1.12 倍、DSKv4-Flash 1.04 倍。</li>
+<li><strong>消融</strong>：每平台 48 个负载上，-S 固定 warp 比例，-S-T 再关掉时间重叠与尾部 reduce，-S-T-C 再去掉成本模型，几何平均加速比单调下降：SM103 上从 1.301 倍降到 1.192、1.010、0.996 倍（S 不小于 8K 时 1.638 倍降到 1.416、1.185、1.148 倍），SM90 上从 1.162 倍降到 1.137、1.053、0.947 倍，16 张 CDNA3 上从 1.309 倍降到 1.166、1.033、0.848 倍。SM103 上时间切换在 S 不超过 128 时消掉头尾气泡（1.076 对 0.915 倍），在 S 不小于 8K 时重叠通信 scatter（1.416 对 1.185 倍），空间调优在 S 不小于 8K 时再贡献 15.7%。SM90 上时间调度驱动小、中 S 的收益（S 不超过 128 时 1.226 对 1.133 倍，1K 到 4K 时 1.188 对 1.043 倍），去掉成本模型使 S 不小于 8K 降到 0.836 倍，静态默认不如 MegaMoE。CDNA3 上空间、时间、成本模型选择在全部 S 上都有贡献，把 S 不小于 8K 从静态默认的 0.638 倍抬到 1.176 倍。</li>
+<li><strong>与 EPLB 组合</strong>：Weave 与 EPLB 正交，EPLB 复制热门专家以平衡跨 GPU 的 token，Weave 在每块 GPU 内调度 warp 以匹配通信与计算需求。32 个冗余专家、24 个负载（6 个模型乘以 S 取 128、1K、4K、16K）下，EPLB 把最大与平均之比的不均衡从 1.37 降到 1.27，同时给 Weave 增加 12.9% 平均延迟；Weave 在原始路由上仍比 MegaMoE 快 1.274 倍（24 个负载全胜），带 EPLB 时快 1.128 倍（24 个中胜 17 个）。复制 32 个专家把 token 摊得更薄，me 减小，小、中 S 时 tile 填充和权重加载都上升；S=16K 时填充被摊薄，Weave 加 EPLB 相对 MegaMoE 达到 1.52 倍（无 EPLB 时 1.65 倍）。</li>
+<li><strong>实现</strong>：Weave 在 SM103 与 SM90 上用 CUDA C++ 实现，在 CDNA3 上用 HIP C++ 实现。SM103 上 4 个 warp 负责 TMA、MMA 与调度，其余 warp 按 4/8 或 8/4 的（comm, epi）比例跨 SM 混合；SM90 上一个 producer warpgroup（2 个 TMA warp 加 2 个 comm warp）配 4 个 math/comm warpgroup；两块 NVIDIA GPU 都用 setmaxnreg 调整寄存器。CDNA3（FP32 reduce）上 CU 按（4, 4）或（0, 8）的（comm, math）wave 运行，节点间走 GDA RDMA、节点内走 xGMI，双节点 EP16。三项标准优化：comm warp 经寄存器把远程 token pull 进 HBM，不经共享内存，保住多级 GEMM 缓冲；配合跨 GPU 去重，工作列表把本地 token 排在远程 pull 之前，隐藏初始延迟；每个专家自选块大小 BMe，取值 32、64、128、256，在填充最小的前提下尽量取大块。代码即将开源。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>核心问题与结果</h3>
+<ul>
+<li>MoE 层在 EP 下融合成一个常驻 megakernel：一层先把 token 分发到持有其所选专家的 GPU，逐专家运行 GEMM0、激活与 GEMM1，再把输出跨 GPU scatter 回来，在本地做加权 reduce。模型背景包括 DeepSeek-V4.1、Kimi K3.1、Qwen4 与 GLM-5.3，每个 token 只激活数百个专家中的少数几个。</li>
+<li>路由动态性同时影响任务图依赖与硬件资源调度；已有 megakernel 能动态解决算子间 tile 就绪，硬件资源调度粒度偏粗或在编译期定死。</li>
+<li>Weave 三项设计：空间调度在 SM 与 warp 两个粒度划分通信与计算 warp，逐 GPU 调节 SM 内比例与跨 SM 混合；时间调度跨阶段切换 warp 角色，初始输入 pull 与最终 reduce 动员全部 warp，scatter 选择性卸载给已空闲的通信 warp；融合成本模型在启动时按运行时路由统计为每块 GPU 联合选出两套调度。</li>
+<li>头条结果：8 张 SM103 相对 DeepGEMM-MegaMoE 几何平均快 1.30 倍（最高 1.97 倍），相对 FlashInfer 快 1.40 倍，相对 SGLang 以及复现的 mKernel、FlashMoE、NanoFlow 快 3.26 到 5.00 倍；8 张 SM90 相对 MegaMoE 快 1.24 倍（最高 1.72 倍），相对 FlashInfer 快 1.95 倍；16 张 CDNA3 上 EP16 相对最快官方 RCCL 加 AITER 基线快 1.44 倍（最高 2.87 倍，相对 vLLM 快 1.67 倍）。</li>
+</ul>
+<h3>背景与动机</h3>
+<ul>
+<li>MegaMoE 用跨算子常驻的线程块执行一个 MoE 层：分发对应点对点输入 pull，专家 GEMM 之后是跨 GPU 输出 scatter 与 top-k reduce。SM103 上每块 SM 内，通信 warp 拉取对端输入，TMA warp 加载权重与激活，MMA warp 发射 Tensor Core 指令，epilogue warp 处理并写回结果。但 MegaMoE 把两套调度都定死在编译期：空间上通信与计算的 warp 比例静态，时间上每个 warp 锁死在一个角色。</li>
+<li>挑战一，空间调度必须对上负载：通信带宽随通信 warp 总数增长、与分布无关（888 个 warp 时 780 GB/s 饱和，每 SM 4 到 32 个 warp 带宽变化不到 1%），epilogue warp 数决定累加器排空速度（4、8、12 个对应 4.6、5.6、6.8 TB/s）。</li>
+<li>挑战二，静态时间调度留下头、中、尾三段气泡，合计 S 不超过 1K 时浪费 32.8% 到 34.1% 的 warp-time；scatter 路径没有哪种静态选择够用（S=128 时 epilogue scatter 胜出，20K 时通信 scatter 胜出）。</li>
+<li>挑战三，运行时选空间与时间调度：策略选择依赖只有运行时才有的路由统计，必须联合评估且足够快，需要轻量的设备端成本模型。</li>
+</ul>
+<h3>设计</h3>
+<ul>
+<li>空间调度：逐 GPU 在 comm 与 epi 之间划分 warp，矩阵单元控制 warp 始终活跃；跨 SM 混合比例靠 CTA 硬件 SM 编号与阈值比较实现细粒度 Nc；点对点队列解耦发送方与接收方 warp 数，每 GPU 按本地路由统计独立选择 r。三平台每 SM/CU 比例与取舍见核心结论。</li>
+<li>时间调度：头部全部 warp 一起 pull，setmaxnreg 分配寄存器预算（TMA/MMA、comm、epi 分别为每线程 72、168、208 个），为每种预算各编译一份 pull 例程，pull 满预设 token 数后计算 warp 转去做 GEMM；中部在 epilogue scatter 与 comm scatter 间选择，后者经全局队列领取就绪输出、经共享内存流式送出；尾部逐 token 到达计数替代全 GPU 屏障，warp 组空闲即经全局队列加入 reduce，并沿隐藏维 N 切分每个 token。</li>
+<li>成本模型与策略选择：CTA 0 读取路由计数 me、M、Din、Mout，按解析式给每个候选（r, s）打分。链路时间用 min(Blink, Nc·bpull) 刻画饱和；GEMM 计算量与访存量把 tile 填充 Ke(r)·BM(r) 写进去；SM103 重叠取 max、SM90 与 CDNA3 串行相加，且 Nc 越大 BM(r) 被迫越小。T(r, epi) 与 T(r, comm) 两式联合空间与时间，设备端选最小者。</li>
+<li>实现：SM103 与 SM90 用 CUDA C++，CDNA3 用 HIP C++；comm warp 经寄存器 pull 进 HBM 不经共享内存，本地 token 排在远程 pull 之前，每专家自选块大小 32、64、128、256。</li>
+</ul>
+<h3>评估</h3>
+<ul>
+<li>实验设置：8 张 SM103（148 个 SM，2032 MHz，CUDA 13.2，PyTorch 2.11.0）、8 张 SM90（78 个 SM，1830 MHz，CUDA 13.3，PyTorch 2.12.1），均带 NVLink、驱动 580.105.08、EP8；双节点 16 张 CDNA3（每 GPU 80 个 CU，每节点 8 张 xGMI 互联 GPU，EP16，ROCm 7.2.0，驱动 6.16.13）。六个 MoE 层（Qwen3.8-2.4T、MiniMax-M3、Qwen3.5-397B、Qwen3.5-122B、Qwen3.5-35B、DSKv4-Flash）在真实 ShareGPT 路由与 randn 权重/激活下运行，S 覆盖解码到预填充，报告预热后最慢 GPU 延迟的中位数。基线含 DeepGEMM-MegaMoE、FlashInfer、SGLang、Graph+PDL、复现的 mKernel、FlashMoE、NanoFlow，以及 CDNA3 上两条官方 RCCL 加 AITER fused_moe 路径。</li>
+<li>MoE 层性能：SM103 上 30 个负载全胜 MegaMoE，几何平均 1.30 倍，S 不小于 8K 时 1.55 倍；SM90 上几何平均 1.24 倍，小 S 收益大、大 S 收益小，由计算与 NVLink 之比解释；CDNA3 上 EP16 相对最快官方基线几何平均 1.44 倍。拆 SM 的方案（mKernel、FlashMoE、NanoFlow）与跨 kernel 重叠（Graph+PDL）都输在粒度：前者 Tensor Core 闲置，后者只能按 SM 粒度划分。</li>
+<li>端到端性能：SM90 上解码几何平均 1.08 倍、预填充 1.01 倍，收益随 MoE 占延迟比例（解码 59% 到 75%）走。</li>
+<li>消融：-S、-S-T、-S-T-C 逐项关掉空间、时间、成本模型，几何平均单调下降；静态默认在 SM90 的 S 不小于 8K 降到 0.836 倍、CDNA3 的 S 不小于 8K 降到 0.638 倍，不如基线，证明运行时选择本身是收益来源。</li>
+<li>成本模型精度与开销：SM103 选择误差 2.6%、48 个中 38 个精确命中；SM90 达到 oracle 的 99.5%；执行时间 1.86 到 3.65 µs，与 S 无关，端到端开销可忽略。</li>
+<li>与 EPLB 组合：正交互补，不均衡从 1.37 降到 1.27；原始路由 Weave 快 1.274 倍（24 个负载全胜），带 EPLB 快 1.128 倍（胜 17 个），S=16K 时 1.52 倍。</li>
+</ul>
+<h3>相关工作与局限</h3>
+<ul>
+<li>MoE 中的通信计算重叠：已有系统用子批次在独立 kernel 或流之间重叠 all-to-all 传输与 GEMM，付出跨 kernel 启动、同步与重复读专家权重的开销；Comet、Triton-distributed、FlashMoE 与 UniEP 在融合 kernel 内用设备端同步流水化，但与 DeepEP 一样在编译期静态划分线程块或 SM；mKernel 在运行时调整 SM 数，专给通信的整块 SM 仍让 Tensor Core 闲置。</li>
+<li>SM 内 warp 特化：Kernel 库在每块 SM 内把 warp 特化为异步数据搬运与 Tensor Core 数学两类，编译器为单 GPU kernel 自动生成 warp 特化软件流水；分布式 MoE 上 MegaMoE 把通信与 GEMM warp 共置、全部 Tensor Core 保持活跃，却把 warp 数与角色定死在编译期。Weave 经设备端成本模型在运行时做空间与时间两维的 warp 调度。</li>
+<li>论文自述局限：Weave 面向 NVIDIA 与 AMD GPU，尚未在计算核与 DMA 层次不同于 GPU warp 与 wavefront 的非 GPU 加速器上评估。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>评估主体是 MoE 层微基准（真实 ShareGPT 路由加 randn 权重/激活），端到端只在 8 张 SM90 上测了解码与预填充，SM103 与 CDNA3 没有端到端数字，1.30 倍与 1.44 倍是层级口径，落到整模型会被注意力等其余部分稀释，预填充几何平均只有 1.01 倍即是例证。</li>
+<li>成本模型依赖校准过的硬件参数（Blink、每 warp 带宽 bpull 与 bscat、HBM 带宽 Bmem、Tensor Core 吞吐 Ptc(r)、epi 写回带宽 Bepi(Ne)、同步开销 Thoff），换平台或换互联拓扑需要重新校准，校准方法与误差敏感性未展开。</li>
+<li>初始 pull 计数与尾部 N 切分取经验值，未做自适应；头部 pull 满预设 token 数即切换的阈值同样是预设参数，对路由倾斜更极端的负载是否稳健未验证。</li>
+<li>与 EPLB 组合时小、中 S 收益下降（24 个负载胜 17 个，平均延迟增加 12.9%），复制专家摊薄 me 加重 tile 填充与权重加载，两种优化叠加的净收益依赖 S 与冗余专家数。</li>
+<li>CDNA3 基线口径有缺口：AITER-1stage 在 MiniMax-M3 上 FP64 检查失败（相对其 1.43 倍只覆盖 25 个已验证单元格），SGLang 加 MORI 超出该集群 64 MiB 的 RDMA NIC MR 上限未纳入对比。</li>
+<li>代码即将开源，尚不可复现验证；SM103 与 SM90 的部分基线（mKernel、FlashMoE、NanoFlow）为作者复现并调优的版本，复现保真度影响相对倍数。</li>
+<li>论文自述未在非 GPU 加速器上评估，计算核与 DMA 层次不同于 GPU warp 与 wavefront 时，空间与时间两维调度如何映射未知。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>运行时自适应不必回主机：路由计数在启动时由设备端 CTA 0 读取，解析式成本模型 1.86 到 3.65 µs 联合选出空间比例与 scatter 路径，开销与 S 无关且端到端可忽略，可迁移到其他需要按负载选策略的 megakernel。</li>
+<li>空间划分只在其余 warp 间挪角色、矩阵单元控制 warp 始终活跃，避免拆 SM 让通信 SM 的 Tensor Core 闲置；跨 SM 混合比例用 CTA 硬件 SM 编号与阈值比较实现细粒度通信 warp 数，不必成倍增加 kernel 变体。</li>
+<li>时间调度三段式消气泡可直接借鉴：头部全部 warp 一起 pull 并按寄存器预算特化例程（setmaxnreg 给 comm、epi 更多寄存器保在途加载），中部 scatter 按 S 大小在 epilogue 与 comm 两条路径间运行时二选一，尾部逐 token 到达计数替代全 GPU 屏障、warp 组空闲即加入 reduce 并沿隐藏维切分。</li>
+<li>成本模型把关键非线性写进解析式：链路带宽 min(Blink, Nc·bpull) 刻画饱和，tile 填充 Ke(r)·BM(r) 刻画专家 token 数与块大小的相互作用，架构差异用 max（TMEM 解耦重叠）与相加（共享寄存器串行）区分，是给同类 kernel 做策略选择模型的现成骨架。</li>
+<li>消融口径值得复用：逐项关掉空间、时间、成本模型（-S、-S-T、-S-T-C），且报出静态默认不如基线的区间（0.638 到 0.996 倍），证明自适应选择本身是收益来源而非锦上添花。</li>
+<li>与跨 GPU 负载均衡分层正交：EPLB 管跨 GPU 的 token 分布，warp 调度管 GPU 内通信与计算的资源匹配，两者可叠加；叠加时注意复制专家摊薄 me 会加重 tile 填充，小 S 下净收益可能转负。</li>
+<li>三项实现细节可直接搬：comm warp 经寄存器把远程 token pull 进 HBM 不经共享内存，保住多级 GEMM 缓冲；工作列表把本地 token 排在远程 pull 之前隐藏初始延迟；每个专家自选块大小（32、64、128、256），在填充最小的前提下尽量取大块。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
