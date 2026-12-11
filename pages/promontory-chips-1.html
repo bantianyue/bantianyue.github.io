@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.245 芯片怪事一:L20D是287GB显存的B300,主机名还写着乌兰察布 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.245 芯片怪事一:L20D是287GB显存的B300,主机名还写着乌兰察布</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://promontorylabs.com/blog/chips-1/">https://promontorylabs.com/blog/chips-1/</a></div>
+<h1>No.245 芯片怪事一:L20D是287GB显存的B300,主机名还写着乌兰察布</h1>
+<ul>
+<li>原文：Some weird things about chips: part 1，Promontory Labs 博客</li>
+<li>原文链接：https://promontorylabs.com/blog/chips-1/</li>
+<li>收藏日期：2026-12-11</li>
+<li>星级：4</li>
+<li>主题：Blackwell</li>
+<li>标签：Blackwell、B300 SXM6、L20D、GPU 脱敏命名、PCI 设备 ID、计算能力 10.3、乌兰察布、RTP-LLM、Atrex、GLM-5.3</li>
+</ul>
+<h2>一句话要点</h2>
+<p>公开仓库痕迹把名为 NVIDIA L20D 的设备还原为 B300 SXM6：9 月 28 日的 PyTorch profile trace 写着总显存 287428771840 字节（287.4 GB）、计算能力 10.3、148 个 SM，同一仓库交接文档直言实验机器每台 8×B300 且机器名 L20D 不代表 L20 GPU，基准快照里 PCI 设备 ID 虽改成 L20 的 0x26BA10DE、子系统 ID 改成 0x1957，扩展设备 ID 0x3182 却仍对应 B300 SXM6；再用快照中的 GPU UUID 在同一仓库反查到主机名 agate-l20d-asi-wlcb-lj-01，站点代码 wlcb 与仪表盘 asi_wlcb_ai_infra_lj_01、站点代码 na130 互相印证为乌兰察布，GLM-5.3 推理也在当地 B300 上运行，同一方法还找到十多家中国公司拥有本土 B200、B300 与 GB300 的公开痕迹。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>它给出一条只靠公开材料就能闭环的 GPU 身份取证链：profile trace 的 deviceProperties、交接文档的明文说明、核函数智能体注释、基准快照的设备属性、PCI ID 对照表、UUID 反查主机名、站点代码公开资料，每一步都可复核，不依赖内部渠道或爆料。评估任何脱敏命名的加速卡时，这套字段清单可以直接套用。</li>
+<li>脱敏的破绽具有普遍性：设备名与 PCI 设备 ID 改成了 L20，显存容量、计算能力、SM 数、L2 缓存与扩展设备 ID 却全部保留原值。名字是最容易改的字段，硬件指纹字段成组出现时，别名只能骗过按名字检索的人，骗不过按规格对表的人。</li>
+<li>别名不是个例而是一整张映射表：L20C、L20B、L20A 分别对应 B200、GB300、GB200，L20X、L20Y、L20Z 对应 H200、H800、H100，B30Z 与 H20G 是 B300。理解这张表，才能正确解读中国仓库里出现的 GPU 型号字符串，避免把 Blackwell 的基准数据误读成 L20 级别硬件的成绩。</li>
+<li>位置同样写在明处：主机名分段编码了网关、GPU 别名、容器管理器、站点与集群，仪表盘名和标定文件名再把站点、工作负载与别名绑在一起。基础设施命名规范本身就是情报源，公开仓库之间的交叉引用足以定位到城市级站点。</li>
+<li>范围结论克制但分量足：用类似方法已找到十多家中国公司拥有的本土 Blackwell，包括 B200、B300 与 GB300。原文没有展开逐家名单，只指出稍加挖掘就能挖出如此之多，公开痕迹的密度本身就是信号，读者可沿同一套字段自行扩查。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>L20D 的规格指纹指向 B300 SXM6，不是 L20 的加强版</strong>：L20 本是温和的卡，与美国能买到的 L40 相近、吞吐低三分之一，L20D 若类比 L40S 本应是更强的变体。阿里 RTP-LLM 仓库中 9 月 28 日的 PyTorch profile trace 显示，名为 NVIDIA L20D 的设备总显存 287428771840 字节，即 287.4 GB，接近 B300 的 288 GB；computeMajor 为 10、computeMinor 为 3，计算能力 10.3 按 NVIDIA 对应表属于数据中心 GB300 与 B300 系列；numSms 为 148。三个字段同时对上 B300，单改名字解释不了。</li>
+<li><strong>同一仓库的文档直接承认了脱敏</strong>：RTP-LLM 交接文档环境与构建一节写明，实验机器为同集群的 144/145，每台 8×B300，机器名 L20D 不代表 L20 GPU。开源核函数调优智能体 Atrex 的 detect_arch 注释同样说明 B300 被脱敏为 L20D，并以 torch 为权威来源。身份判定不只靠规格推断，还有当事方自己的文字记录。</li>
+<li><strong>别名成体系：L20 前缀后缀对应一整张 Blackwell 与 Hopper 映射表</strong>：L20C 是 B200，L20B 是 GB300，L20A 是 GB200；L20X 是 H200，L20Y 是 H800，L20Z 是 H100；H20D 与 H20Z 是 H200，B30Z 是 B300，H20G 是 B300，CF-NG-BZZ2-O 是 B200，M403 是 H200。B20Z 通常是 B200、偶尔奇怪地是 B300，是表中唯一不稳定的映射。每一项都能用类似的公开痕迹方法确认。</li>
+<li><strong>PCI ID 只改了一半，扩展设备 ID 露了底</strong>：Atrex 内部核函数 wiki 快照的基准数据中，同一块 L20D 的 device__attribute_gpu_pci_device_id 为 0x26BA10DE、子系统 ID 为 0x1957，对照 NVIDIA GPU 设备 ID 列表确实对应 L20；但扩展设备 ID 0x3182 对应 B300 SXM6。显存 287428771840 字节、计算能力 10 与 3、SM 数 148、L2 缓存 132644864 字节也全部未改。混淆只做了表面层。</li>
+<li><strong>GPU UUID 是跨文件串联的钥匙</strong>：基准摘要本身只写名称 L20D、驱动 580.105.08、构建目标 10.3a、时钟 2032 MHz 与 PCI 总线 EB:00.0，单看不能立即确认型号；但摘要含 GPU UUID 153af237-eab4-3b61-87cb-7efbcd4c48d5，在同一仓库搜索该 UUID 即可找到对应主机记录，sm_count 148 与 torch 2.9.0+cu130 等字段与基准摘要一致，确认是同一块卡。</li>
+<li><strong>主机名分段编码了站点</strong>：反查得到的主机名为 agate-l20d-asi-wlcb-lj-01-1-0-v1-tct5f-worker-d7da-worker-5n694。看过 20 份 profile 捕获、87 个不同 UUID 后解码为：agate 是 Atrex Kernel Agent 的 GPU 网关，l20d 是所谓 GPU 类型，asi 是内部容器管理器，wlcb 是站点，lj-01 疑似灵骏 3 集群 01（此项不完全确定），其后是作业与 pod 标识。关键问题是 wlcb 是否确为乌兰察布。</li>
+<li><strong>wlcb 对应乌兰察布有三重印证</strong>：RTP-LLM 的 JIT 缓存预热对比链接到名为 asi_wlcb_ai_infra_lj_01 的仪表盘，列在站点代码 na130 下；阿里公开资料直接说明 na130 是乌兰察布的站点代码；Uptime Institute 的页面也把阿里乌兰察布数据中心称为 Alibaba (Ulanqab-NA130) Building-A Data Center。主机名、仪表盘名与公开站点代码三者闭环。</li>
+<li><strong>乌兰察布的 B300 上在跑 GLM-5.3 推理</strong>：RTP-LLM 的另一份 readme 显示阿里在乌兰察布的 B300 上运行 GLM-5.3 推理，标定文件 glm53-calibration.json 注明存的是 WLCB l20d_wlcb_zhipu 的近似标定，不能用作所有 GLM 硬件的通用公式。文件名把工作负载、站点代码与 GPU 别名绑在同一字符串里。</li>
+<li><strong>范围不止一家：十多家中国公司有本土 Blackwell 公开痕迹</strong>：用类似方法已找到十多家中国公司拥有的本土 Blackwell，包括 B200、B300 与 GB300。原文未逐家展开，只强调稍加挖掘就能挖出如此之多，本身就说明公开痕迹的密度。中国能拿到 Blackwell 已是共识，这篇补上的是可复核的证据链与具体站点。</li>
+<li><strong>脱敏只改名字不改指纹，是整条取证链成立的根本原因</strong>：设备名与 PCI 设备 ID 换成 L20，显存容量、计算能力、SM 数与扩展设备 ID 全部保留 B300 原值。任何一份 profile trace 或基准快照都足以把别名还原成真实型号，位置信息又写在主机名与仪表盘名里。取证不需要内部渠道，公开仓库之间的交叉引用已经闭环。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>1. L20D的真实身份</h3>
+<ul>
+<li>起点是某些中国仓库反复提到名为 L20D 的 GPU。L20 名义上是温和的 GPU，与美国能买到的 L40 相近、吞吐低三分之一；L20D 若类比 L40S 是更强变体，事实确实更强。</li>
+<li>阿里 RTP-LLM 是类似 vLLM、SGLang 的推理加速项目，另支持倚天 CPU 等硬件。其中一份 9 月 28 日的 PyTorch profile trace 解压后，deviceProperties 写着 name 为 NVIDIA L20D、totalGlobalMem 为 287428771840、computeMajor 10、computeMinor 3、numSms 148，另有 maxThreadsPerBlock 1024、warpSize 32、sharedMemPerBlock 49152、sharedMemPerBlockOptin 232448 等字段。</li>
+<li>这是 B300 SXM6：总显存 287.4 GB，B300 显存为 288 GB；计算能力 10.3 按 NVIDIA 对应表属于 B300 系列（图2 对应表一行写明数据中心 GB300 与 B300 系列）。</li>
+<li>深挖其实多余：同一仓库交接页直接写明实验机器为同集群的 144/145、每台 8×B300、机器名 L20D 不代表 L20 GPU（图3 交接文档第 125 行）。开源核函数调优智能体 Atrex 的注释同样承认 B300 被脱敏为 L20D（图4 detect_arch 文档字符串）。</li>
+<li>同类命名成串：L20C 是 B200，L20B 是 GB300，L20A 是 GB200，L20X 是 H200，L20Y 是 H800，L20Z 是 H100，H20D 是 H200，H20Z 是 H200，B30Z 是 B300，B20Z 通常是 B200、偶尔奇怪地是 B300，CF-NG-BZZ2-O 是 B200，M403 是 H200，H20G 是 B300。每一项都能用类似方法确认。</li>
+</ul>
+<h3>2. 这些芯片在哪里</h3>
+<ul>
+<li>中国能拿到 Blackwell 已是共识，问题是位置能否确定，公开痕迹给出了线索。</li>
+<li>Atrex 内部核函数 wiki 的快照在外流传，包括 2026 年 10 月 30 日的一份。随机一份基准摘要的 environment 写着 name 为 NVIDIA L20D、torch 2.9.0+cu130、torch_cuda 13.0、clock_mhz 2032、gpu_uuid 为 GPU-153af237-eab4-3b61-87cb-7efbcd4c48d5、驱动 580.105.08、build_target 10.3a，分配方式为 Agate platform single GPU。</li>
+<li>单看摘要不能立即确认是否为 B300，但其中有 GPU UUID 与 PCI 总线 EB:00.0。同一文件夹 0.csv 第 6 行数据给出 PCI 域 0、总线 235（0xEB）、槽位 00，与摘要是同一块 GPU；显示名 NVIDIA L20D、计算能力 10 与 3、SM 数 148、总显存 287428771840、L2 缓存 132644864 一如既往。</li>
+<li>设备 ID 0x26BA10DE 与子系统 ID 0x1957 对照 NVIDIA GPU 设备 ID 列表确实对应 L20（图5 驱动 580.105.08 支持芯片列表中 L20 对应 26BA 10DE 1957）；扩展设备 ID 0x3182 却对应 B300 SXM6。做这层混淆的人显然没有用心到底。</li>
+<li>于是一块 UUID 已知的 B300 在阿里跑各种基准。在同一仓库搜索该 UUID 得到主机 agate-l20d-asi-wlcb-lj-01-1-0-v1-tct5f-worker-d7da-worker-5n694，记录含 sm_count 148、cpu_affinity 16 与 17、source_job_key paired_reverse 等字段。</li>
+<li>主机名解码基于 20 份 profile 捕获、87 个不同 UUID：agate 为 Atrex Kernel Agent 的 GPU 网关，l20d 为所谓 GPU 类型，asi 为内部容器管理器，wlcb 为站点乌兰察布，lj-01 疑似灵骏 3 集群 01（不完全确定），1-0-v1-tct5f-worker-d7da 为作业与 pod，worker-5n694 看似随机。</li>
+<li>wlcb 是否确为乌兰察布，证据指向肯定：RTP-LLM 的 JIT 缓存预热对比链接到仪表盘 asi_wlcb_ai_infra_lj_01，列在站点代码 na130 下；阿里公开资料说明 na130 是乌兰察布的站点代码；Uptime Institute 页面把阿里乌兰察布数据中心称为 Alibaba (Ulanqab-NA130) Building-A Data Center。</li>
+<li>RTP-LLM 另一份 readme 显示阿里在乌兰察布的 B300 上运行 GLM-5.3 推理，图6 标定配置说明写道 glm53-calibration.json 存 WLCB l20d_wlcb_zhipu 的近似标定，不能用作所有 GLM 硬件的通用公式。</li>
+</ul>
+<h3>3. 范围有多大</h3>
+<ul>
+<li>范围相当大。用类似方法已找到十多家中国公司拥有的本土 Blackwell，包括 B200、B300 与 GB300。</li>
+<li>稍加挖掘就能挖出如此之多，本身就说明公开痕迹的密度。原文到此收束，未逐家展开名单与证据。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>证据全部来自公开仓库痕迹的交叉引用，没有实机核验：profile trace、交接文档、基准快照与仪表盘链接都是当事方自己写下的记录，结论强度取决于这些记录真实且未被事后篡改。交接文档的明文承认让 L20D 一案很硬，但其余别名只说能用类似方法确认，未逐项给出证据。</li>
+<li>别名映射表有一处不稳定：B20Z 通常是 B200、偶尔是 B300。同一字符串对应两种型号意味着不能只按名字查表下结论，每次出现都要回到显存、计算能力、SM 数等指纹字段逐案核对；表中其余映射在不同公司、不同时间是否一致，原文未讨论。</li>
+<li>主机名解码有一段不确定：lj-01 疑似灵骏 3 集群 01，原文明确说此项不完全确定。站点级结论 wlcb 为乌兰察布有三重印证较扎实，但集群级定位仍是推测，引用时应区分确定性层级。</li>
+<li>范围结论只有量级没有清单：十多家中国公司、本土 Blackwell 包括 B200、B300 与 GB300，但未给公司名单、卡数、部署规模与时间分布。能确认的是存在与痕迹密度，不能据此估计总量、占比或供应链路径，原文也没有声称能。</li>
+<li>时间信息不完整：profile trace 只说 9 月 28 日未标年份，wiki 快照标为 2026 年 10 月 30 日。痕迹的产生时间与硬件实际部署时间之间可能有间隔，用这些材料推断部署节奏需要额外证据。</li>
+<li>位置证据定位到城市级站点为止：乌兰察布与 na130 的对应来自阿里公开资料与 Uptime Institute 页面，主机名与仪表盘名是内部命名。能定位站点不等于能定位机房、机柜或具体集群规模，原文也未声称更细粒度。</li>
+<li>GLM-5.3 在乌兰察布 B300 上运行的证据是 readme 与标定文件名，未给性能数字、并行配置或服务规模。它证明工作负载与硬件的绑定关系，不构成推理性能或部署形态的结论。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>识别脱敏 GPU 先查指纹字段组，不要只看名字：totalGlobalMem、computeMajor 与 computeMinor、numSms、L2 缓存大小、扩展设备 ID 五项成组出现时，足以把别名还原成真实型号。L20D 的 287428771840 字节显存、计算能力 10.3、148 个 SM 就是范例；名字与 PCI 设备 ID 是最容易改的字段，规格字段通常原样保留。</li>
+<li>PCI ID 要查全三件套：设备 ID、子系统 ID 与扩展设备 ID 分别对照 NVIDIA 设备 ID 列表。本案设备 ID 0x26BA10DE 与子系统 ID 0x1957 对应 L20，扩展设备 ID 0x3182 却对应 B300 SXM6，只查前两项会得出错误结论。混淆往往只做表面层，深一层的字段最容易露底。</li>
+<li>用 UUID 做跨文件串联：基准摘要、profile 捕获、作业记录各自信息不全，但 GPU UUID 是稳定主键。在同一仓库内搜索 UUID，可以把匿名基准数据连回主机名、作业与集群记录；PCI 总线地址（如 EB:00.0 与总线 235、槽位 00）可作同卡确认的辅助键。</li>
+<li>主机名按分段解码并标注确定性：网关、GPU 别名、容器管理器、站点代码、集群、作业标识逐段拆开，每段用多份样本验证（原文看了 20 份 profile 捕获、87 个不同 UUID）。不确定的段（如 lj-01）明确标注推测，不与已印证的段混为一谈。</li>
+<li>站点代码用公开资料锚定：内部代码 wlcb 先与仪表盘名 asi_wlcb_ai_infra_lj_01、站点代码 na130 互相印证，再用厂商公开资料与第三方页面（Uptime Institute 的 Alibaba (Ulanqab-NA130)）把代码落到城市名。三重印证比单点猜测可靠得多。</li>
+<li>读中国仓库的 GPU 型号字符串先过别名表：L20C、L20B、L20A、L20X、L20Y、L20Z、H20D、H20Z、B30Z、B20Z、H20G、M403、CF-NG-BZZ2-O 各有对应真身，基准数据与调优参数的解读必须先还原型号。但 B20Z 一名两义提醒：查表只是初筛，最终以指纹字段为准。</li>
+<li>标定与配置文件名也是情报：glm53-calibration.json 的说明把工作负载、站点 WLCB、别名 l20d 与 zhipu 绑在同一字符串里。评估公开仓库的信息暴露面时，文件名、仪表盘名、主机名与 trace 元数据要一起审，只脱敏设备名远远不够。</li>
+<li>做同类核查时保持结论分层：身份判定（规格指纹加当事方明文）、站点定位（三重印证）、范围估计（十多家、含 B200/B300/GB300）确定性逐级下降，报告时分开陈述。原文的克制值得学：能闭环的给全链条，只能给量级的就只给量级，不编名单与总量。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
