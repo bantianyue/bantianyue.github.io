@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.236 LMCache CacheBlend加速OpenClaw Agent:非前缀KV复用,命中率48%升98% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.236 LMCache CacheBlend加速OpenClaw Agent:非前缀KV复用,命中率48%升98%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://blog.lmcache.ai/en/2026/04/01/accelerating-openclaw-agents-with-cacheblend/">https://blog.lmcache.ai/en/2026/04/01/accelerating-openclaw-agents-with-cacheblend/</a></div>
+<h1>No.236 LMCache CacheBlend加速OpenClaw Agent:非前缀KV复用,命中率48%升98%</h1>
+<ul>
+<li>原文：Accelerating OpenClaw Agents with CacheBlend，Jiayue Chen，LMCache 官方博客，2026-04-01 发表</li>
+<li>原文链接：https://blog.lmcache.ai/en/2026/04/01/accelerating-openclaw-agents-with-cacheblend/</li>
+<li>收藏日期：2026-12-11</li>
+<li>星级：4</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、LMCache、CacheBlend、OpenClaw、KV 缓存、前缀缓存、非前缀复用、HKVD、选择性重算、Agent 推理、MTRAG</li>
+</ul>
+<h2>一句话要点</h2>
+<p>前缀缓存要求从 token 序列开头精确匹配，Agent 每轮组装上下文时检索文档位置漂移就会使其后全部 token 重算；CacheBlend 把复用单位放宽到任意位置的已计算 token 块，再只重算 10% 到 15% 的高 KV 偏差（HKVD）token 修正注意力状态，MTRAG 两轮问答演示中缓存命中率从 48% 升到 98%，首 token 延迟从 4.055 秒降到 2.325 秒，延迟降低 42%，缓存利用率提升 2 倍。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>问题定位准：Agent 上下文里真正占体积的是检索文档与工具输出，它们跨轮次内容不变却位置漂移，前缀缓存的结构性失效恰好打在这部分上。对话历史追加式增长被前缀缓存处理得很好，失效点被单独隔离出来，值得对照自家 Agent 提示词结构检查。</li>
+<li>机制有明确的正确性处理：非前缀复用不是直接拼接旧 KV，块重排会改变注意力依赖，CacheBlend 用 HKVD 选择性重算在全量复用（快但不准）与全量重算（准但慢）之间架桥，10% 到 15% 的重算比例是可直接参考的工程参数。</li>
+<li>演示口径透明：两轮问答、用户问题特意夹在系统提示词与支撑文档之间，构造最坏情形的前缀破坏，48% 对 98% 的命中率差与 TTFT 数字都在同一结构下可比。</li>
+<li>落地路径现成：CacheBlend 由 Tensormesh 团队提出并贡献给 LMCache，属于可直接接入的开源实现，不是停留在论文概念。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>前缀缓存的结构性失效</strong>：前缀缓存要求从 token 序列开头精确匹配，前缀的任何变化都会破坏从该点往后的缓存复用，其后全部 token 必须从头重算，哪怕绝大部分内容与上一个请求完全相同。共享内容在不同请求中出现在不同位置时，缓存机会被大量错过。</li>
+<li><strong>Agent 上下文的组装方式</strong>：OpenClaw 是开源 Agent 框架，编排多步 AI 工作流，协调工具调用、记忆检索与推理。每一轮从多个来源组装完整上下文窗口，包括系统指令、对话历史、检索文档、工具输出，再交给模型决定下一步动作。</li>
+<li><strong>失效恰恰发生在检索上下文上</strong>：对话历史被前缀缓存处理得很好，每个新轮次追加到稳定基底上，扩展已缓存前缀。检索文档与上下文跨轮次保持不变，但新内容插到它们前面或与之交错时位置发生漂移，或被丢弃后重新引入，任何此类变化都使后续全部 token 的缓存失效，哪怕 99% 的内容与上一轮完全相同。实际场景中这些文档很容易长到数万 token，冗余计算主导推理成本与延迟。</li>
+<li><strong>块重排的例子</strong>：第 1 轮检索上下文为 [Chunk A] + [Chunk B] + [Chunk C]，第 2 轮变为 [Chunk A] + [Chunk C] + [Chunk B]。前缀缓存下第二轮只能复用共享前缀 [Chunk A]，三块 token 数相同时命中率约为 1/3，[Chunk B] 与 [Chunk C] 无法复用。CacheBlend 识别出三个块都已计算过，无论新顺序如何全部复用。</li>
+<li><strong>为什么不能直接拼接</strong>：每个 token 的表示取决于它与全部在先 token 的交互。块在隔离状态下计算时，其 KV 缓存编码的注意力模式只基于原上下文；块重新排序改变依赖关系，后面块中的 token 现在应当注意到不同的在先 token。直接拼接预计算 KV 缓存会产生不一致的注意力状态，导致输出错误。</li>
+<li><strong>选择性 KV 重算</strong>：CacheBlend 由 Tensormesh 团队提出并贡献给 LMCache，使预计算 KV 缓存的复用越过前缀边界：识别并复用任意位置的已计算 token 连续块，再选择性重算一小部分 token 的 KV 值，对每个复用缓存块做部分更新。关键洞察是并非全部 token 都需要重算，只有朴素复用与正确上下文全量重算之间 KV 表示差异最大的 token 才需要，这类 token 称为高 KV 偏差（HKVD）token。只重算 10% 到 15% 的 HKVD token，就能紧密逼近全量重算的质量，同时保留 KV 复用的大部分效率。</li>
+<li><strong>演示设置</strong>：评估在 MTRAG 基准 Cloud 语料的 OpenClaw 问题上进行，共两轮。每条提示词按系统提示词加用户查询加检索支撑文档组装，用户查询特意放在系统提示词与文档之间，构造真实的前缀破坏场景，也是最坏情形，使两种缓存的命中差异可以直接观察。指标为首 token 时间与缓存命中率（提示词 token 中从缓存复用的比例）。</li>
+<li><strong>前缀缓存基线结果</strong>：第二轮问题是「Can you tell me more about WebSocket API?」。只有系统提示词构成可复用前缀，支撑文档在两轮中完全相同，却因用户查询在它前面破坏前缀对齐，必须全量重算。首 token 延迟仅从 5.553 秒小幅改善到 4.055 秒，缓存命中率只有 48%，一半以上的提示词 token 仍在不必要地重算。演示界面前缀模式下第一轮 5.753 秒、第二轮（前缀命中）4.020 秒，与基线口径一致。</li>
+<li><strong>CacheBlend 结果</strong>：系统提示词与支撑文档都从缓存提供服务，不受夹在中间的查询影响。首 token 延迟降到 2.325 秒，缓存命中率达到 98%，相对基线延迟降低 42%，缓存利用率提升 2 倍。</li>
+<li><strong>指标随负载恶化</strong>：Agent 负载中，随着上下文增长、提示词结构分化，首 token 时间与缓存命中率两个指标都会逐步恶化，哪怕大部分内容跨轮次语义不变；上下文越长、检索内容占比越高，非前缀复用的价值越大。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>Agent工作流中的缓存</h3>
+<ul>
+<li>降低推理成本的标准做法是前缀缓存，复用先前算好的 token 状态，避免重复计算；但真实 Agent 负载中共享内容经常在不同请求中出现在不同位置，前缀缓存会错过大量缓存机会。</li>
+<li>前缀缓存要求从序列开头精确匹配，前缀任何变化都破坏其后全部复用，OpenClaw 是典型例子。</li>
+</ul>
+<h3>OpenClaw与前缀缓存的局限</h3>
+<ul>
+<li>OpenClaw 每轮从系统指令、对话历史、检索文档、工具输出组装完整上下文，检索文档跨轮次不变但位置漂移，迫使模型每步对完整上下文重算注意力，长工作流加大检索上下文时冗余计算主导成本与延迟，文档可达数万 token。</li>
+<li>对话历史是追加式增长，前缀缓存处理得很好；失效发生在检索上下文与文档上，它们漂移位置或被丢弃后重新引入，后续全部 token 缓存随之失效。</li>
+<li>演示采用简化提示词结构，用户问题放在系统提示词与支撑文档之间，代表最坏情形的前缀破坏。</li>
+</ul>
+<h3>CacheBlend:非前缀KV缓存复用</h3>
+<ul>
+<li>CacheBlend 由 Tensormesh 提出并贡献给 LMCache：不要求精确前缀匹配，识别并复用任意位置的已计算 token 连续块，再选择性重算一小部分 token 的 KV 值做部分更新。</li>
+<li>块重排例子中三块等长时前缀缓存命中率约 1/3，CacheBlend 三块全部复用。</li>
+<li>直接拼接旧 KV 不行：token 表示取决于与全部在先 token 的交互，块重排改变注意力依赖，拼接产生不一致的注意力状态导致输出错误。</li>
+<li>选择性重算只处理 HKVD token，即朴素复用与全量重算之间 KV 表示差异最大者；重算 10% 到 15% 即可紧密逼近全量重算质量。</li>
+</ul>
+<h3>演示与性能结果</h3>
+<ul>
+<li>MTRAG 基准 Cloud 语料两轮问答，提示词为系统提示词加用户查询加检索支撑文档，指标为首 token 时间与缓存命中率。</li>
+<li>前缀缓存基线：第二轮只有系统提示词可复用，命中率 48%，首 token 延迟从 5.553 秒仅改善到 4.055 秒。</li>
+<li>CacheBlend：系统提示词与支撑文档都命中缓存，命中率 98%，首 token 延迟 2.325 秒，延迟降低 42%，缓存利用率提升 2 倍。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>演示只有两轮问答，且用户问题特意夹在系统提示词与文档之间，是为隔离问题构造的最坏情形；42% 延迟降低与 2 倍缓存利用率提升是该结构下的数字，真实 Agent 轨迹中文档漂移的幅度与频率各异，收益随之变化。</li>
+<li>只报了首 token 延迟与命中率，没有给出输出质量的量化对照；HKVD 重算 10% 到 15% 逼近全量重算质量的说法在本篇没有附精度数据。</li>
+<li>没有交代块识别与 HKVD 选取的计算开销、缓存存储与查找成本，长上下文下这部分开销占比未知。</li>
+<li>评估只在 MTRAG Cloud 语料单一场景、单一提示词结构上进行，没有多轮长轨迹、工具输出交错、多文档重排等更接近真实 Agent 负载的测量。</li>
+<li>没有说明与现有推理引擎前缀缓存的共存方式、缓存淘汰策略与多租户隔离等部署问题。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>检查自家 Agent 提示词结构：对话历史追加式增长适合前缀缓存，检索文档与工具输出的位置漂移是命中率杀手，先量化这两部分的 token 占比再决定优化方向。</li>
+<li>把复用单位从前缀放宽到任意位置的 token 块，是 RAG 与 Agent 场景通用的缓存设计方向，块级索引加位置无关复用可迁移到其他 KV 缓存系统。</li>
+<li>非前缀复用必须处理注意力不一致：只重算 KV 偏差最大的 10% 到 15% token，是在精度与效率之间取平衡的现成参数区间，可作为同类实现的起始配置。</li>
+<li>用命中率与首 token 延迟双指标评估缓存改造，且构造最坏情形结构隔离问题，演示口径的做法可复用到自家基准。</li>
+<li>CacheBlend 已贡献给 LMCache 开源项目，接入 LMCache 的推理栈可直接试用非前缀复用，不必从零实现。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
