@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.235 PyTorch Profiler接进IBM Spyre:7行宏注册,1480行代码搬出Kineto · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.235 PyTorch Profiler接进IBM Spyre:7行宏注册,1480行代码搬出Kineto</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://pytorch.org/blog/pytorch-profiler-integration-with-spyre/">https://pytorch.org/blog/pytorch-profiler-integration-with-spyre/</a></div>
+<h1>No.235 PyTorch Profiler接进IBM Spyre:7行宏注册,1480行代码搬出Kineto</h1>
+<ul>
+<li>原文：PyTorch Profiler Integration with Spyre，PyTorch 官方博客，2026-12-10 发表</li>
+<li>原文链接：https://pytorch.org/blog/pytorch-profiler-integration-with-spyre/</li>
+<li>收藏日期：2026-12-11</li>
+<li>星级：3</li>
+<li>主题：推理可观测</li>
+<li>标签：推理可观测、工具手册、PyTorch Profiler、Kineto、PrivateUse1、IBM Spyre、torch-spyre、AIUPTI、REGISTER_PRIVATEUSE1_PROFILER、性能剖析</li>
+</ul>
+<h2>一句话要点</h2>
+<p>新的 REGISTER_PRIVATEUSE1_PROFILER 宏给树外后端一条受支持的 Kineto 钩子，注册最少只需 7 行代码：IBM Spyre 成为首个实现并使用该宏的数据流加速器，约 1480 行 IBM 专属代码移出 PyTorch 依赖树、回到 torch-spyre 仓库，Spyre 模型现在可用与 CUDA 相同的 torch.profiler.profile() 调用，把 CPU 事件与 Spyre kernel 放进同一条对齐的时间线。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>这是 PrivateUse1 开放注册路线补齐性能剖析缺口的实证：设备、编译器、AMP、序列化等集成点陆续开放之后，torch.profiler 背后的 Kineto 长期只能原生追踪 CUDA、ROCm 与 Intel XPU，树外后端要么给 Kineto 加树内插件，要么交付与 CPU 时间线对不齐的独立性能剖析器；注册宏把这块缺口补上。</li>
+<li>边界划分方式可迁移：Kineto 只保留注册表与通用接口，厂商专属代码回到厂商仓库，发布节奏与维护责任随之解耦，上游维护者不再承担无法测试的硬件代码。这套模式对任何树外加速器后端接入 PyTorch Profiler 都是现成指南。</li>
+<li>落地细节完整：从宏注册、初始化顺序处理，到 AIUActivityProfiler 基于 libaiupti 读硬件计数器与运行时控制块时间戳、两遍处理 trace、关联 ID 把设备活动链回 CPU 算子、每条 Spyre 流独立泳道，整条链路都写明了。</li>
+<li>使用方式零学习成本：剖析 Spyre 负载与剖析其他设备没有区别，activities 里加 ProfilerActivity.PrivateUse1 即可，key_averages().table() 与 export_chrome_trace() 输出与 CUDA 侧一致。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>三层结构</strong>：PyTorch 性能剖析包含三层，PyTorch 中的控制平面（torch.profiler 是 Python API，捕获 CPU 侧事件，把原始活动转换成 Python 对象）、经 Kineto 的接口（libkineto 是 C++ 库，在应用与后端追踪库之间充当抽象层）、加速器或后端专属层（NVIDIA 用 CUPTI，AMD 用 ROCtracer/rocprofiler-sdk，Intel GPU 用 XPUPTI，Spyre 用 AIUPTI）。</li>
+<li><strong>传统做法的代价</strong>：传统上 PyTorch Profiler 的内置支持只覆盖 NVIDIA GPU 这类加速器，新加速器的集成必须做成树内的 aiupti 插件，再编译进定制的 Kineto；厂商代码进树意味着发布节奏绑在 Kineto 上，上游维护者要评审并承担自己无法测试的硬件代码。</li>
+<li><strong>PrivateUse1 的历史缺口</strong>：PrivateUse1 分发键最初只是分发器中的预留占位，很长一段时间显示为 privateuseone、没有 Python 层集成；2023 年 PyTorch 2.0 周期前后，rename_privateuse1_backend() 与 generate_methods_for_privateuse1_backend() 相继出现，设备模块注册、AMP、序列化、随机数生成器与存储钩子陆续补齐，之后又有 C++ 的 PrivateUse1HooksInterface。唯独性能剖析一直缺位，Kineto 只能原生追踪 CUDA（经 CUPTI）、ROCm（经 roctracer）与后来的 Intel XPU。</li>
+<li><strong>注册宏</strong>：REGISTER_PRIVATEUSE1_PROFILER 让树外后端拥有一条受支持的 Kineto 钩子，经 PrivateUse1 实现第三方加速器的完整集成，注册最少只需 7 行代码；后端专属代码由此移出 Kineto、进入后端专属仓库。</li>
+<li><strong>注册表与初始化顺序</strong>：该宏在库加载时把性能剖析器注册到 PrivateUse1ProfilerRegistry，Kineto 开始追踪时使用它；注册表处理两个方向的初始化顺序，后端库先于 Kineto 初始化加载时工厂会被保留并在 onKinetoInit() 时转交，Kineto 已经启动时则立即转交。后端侧实现 libkineto::IActivityProfiler 接口（name()、availableActivities()、configure() 等），再用宏注册。</li>
+<li><strong>Spyre 落地位置</strong>：torch-spyre 是 IBM Spyre AIU 的 PyTorch 后端，其性能剖析器过去位于独立的 kineto-spyre 插件中，现在内置于 torch-spyre 的 torch_spyre/csrc/profiler/ 之下；AIUActivityProfiler 在 libaiupti 之上实现 IActivityProfiler，libaiupti 是 Spyre 的底层追踪库，读取硬件计数器与运行时控制块时间戳；SpyreActivityProfiler.cpp 用 REGISTER_PRIVATEUSE1_PROFILER(AIUActivityProfiler) 注册它。</li>
+<li><strong>主机侧标记</strong>：torch-spyre 还在每条 kernel 启动路径上添加 RECORD_FUNCTION 标记，因此 trace 同时显示主机侧启动开销与设备上 kernel 执行，主机与设备的空隙能在同一视图中定位。</li>
+<li><strong>追踪窗口内采什么</strong>：性能剖析窗口打开时，性能剖析器为所请求的活动类型开启 AIUPTI 追踪，包括计算 kernel、主机与设备之间的拷贝及同步、内存与 memset 事件，以及运行时与线程活动；AIUPTI 把这些记录写入性能剖析器管理的缓冲区。</li>
+<li><strong>两遍处理 trace</strong>：窗口关闭时性能剖析器刷出缓冲区，分两遍处理：第一遍用 Kineto 经 Spyre 运行时传下的关联 ID，把每个设备活动链回启动它的 CPU 侧 PyTorch 算子；第二遍把每条记录转换成 Kineto trace 事件。性能剖析器还向 Kineto 告知设备及其流，因此 trace 中每个 Spyre 流都有自己的泳道，紧挨 CPU 线程。</li>
+<li><strong>使用方式与 CUDA 一致</strong>：模型移到 spyre 设备后，用 profile(activities=[ProfilerActivity.CPU, ProfilerActivity.PrivateUse1]) 包住前向，key_averages().table(sort_by="self_device_time_total", row_limit=10) 打印最贵算子，export_chrome_trace() 写出可在 Perfetto 打开的时间线；Spyre 模型可用与 CUDA 相同的 torch.profiler.profile() 调用做性能剖析。</li>
+<li><strong>代码搬迁量</strong>：Spyre 是首个实现该集成的树外后端，约 1480 行 IBM 专属代码移出 PyTorch 依赖树、进入 torch-spyre，后端侧只剩宏注册胶水代码（包含头文件、HAS_AIUPTI 与 USE_KINETO 条件编译守卫、KINETO_NAMESPACE 命名空间内一行宏调用）。</li>
+<li><strong>首个数据流加速器</strong>：IBM Spyre 是首个完整集成 PyTorch 树外性能剖析支持的数据流加速器；与其他 PrivateUse1 后端相比，Spyre 还能暴露设备 memcpy、memset 与运行时活动，不止计算 kernel。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>PyTorch性能剖析如何工作</h3>
+<p>torch.profiler 是 PyTorch 内置的分析工具：代码包进 torch.profiler.profile() 上下文管理器后，每个运行的算子都被记录，从 aten::matmul、aten::conv2d 这类高层调用到它们启动的设备 kernel，附带起止时间、调用次数与输入形状；它能追踪 CPU 与加速器上的活动，看清主机侧工作与设备执行如何对齐、空隙出现在哪里。结果有 key_averages().table() 汇总、export_chrome_trace() 时间线（Chrome trace 查看器或 Perfetto 打开）、TensorBoard 交互式仪表盘三种形式，底层是已上游进入 PyTorch 的 Kineto。结构上分三层：torch.profiler 控制平面、libkineto 接口层、后端专属层（CUPTI、ROCtracer/rocprofiler-sdk、XPUPTI、AIUPTI）；传统上新加速器集成必须做成树内插件再编译进定制的 Kineto。</p>
+<h3>Spyre与PrivateUse1的剖析缺口</h3>
+<p>IBM Spyre 是 PCIe 连接的 AI 加速卡，为企业系统中的 AI 推理而建，目标是让主机 CPU 与设备之间的数据往返尽可能少，源自 IBM Research 的 RaPiD（Reduced Precision Dataflow，降精度数据流）架构；软件支持来自 torch-spyre（把 Spyre 注册为 PyTorch 原生设备与编译器后端）与 vLLM 插件。早期新加速器要么在 PyTorch 核心的 DeviceType 与分发键枚举中硬编码条目（XLA、HPU、MLC、VE 等），要么厂商维护 PyTorch 分叉逐版本 rebase，两种做法都无法扩展。PrivateUse1 分发键从空槽起步，2023 年 PyTorch 2.0 周期前后逐步补齐 Python 层集成、设备模块注册、AMP、序列化、随机数生成器、存储钩子与 PrivateUse1HooksInterface；但 Kineto 长期只能原生追踪 CUDA、ROCm 与 Intel XPU，其他厂商只能加树内插件或交付 trace 与 CPU 时间线对不齐的独立性能剖析器（如 torch_npu 性能剖析器）。这块缺口现已由 REGISTER_PRIVATEUSE1_PROFILER 宏补上。</p>
+<h3>REGISTER_PRIVATEUSE1_PROFILER宏</h3>
+<p>新集成方式让树外后端拥有一条受支持的 Kineto 钩子，经 PrivateUse1 实现第三方加速器的完整集成：后端专属代码移出 Kineto、进入后端专属仓库，经该宏完成集成，注册最少只需 7 行代码。加速器不再需要把发布节奏绑在 Kineto 上，PyTorch 维护者也不再承担无法测试的硬件代码。宏在库加载时把性能剖析器注册到 PrivateUse1ProfilerRegistry，Kineto 开始追踪时使用它；注册表处理两个方向的初始化顺序，后端库先加载时工厂保留到 onKinetoInit() 转交，Kineto 已启动时立即转交。后端实现 libkineto::IActivityProfiler（name()、availableActivities()、configure()）后一行宏完成注册。</p>
+<h3>torch-spyre的落地</h3>
+<p>torch-spyre 的性能剖析器从独立的 kineto-spyre 插件迁入 torch_spyre/csrc/profiler/：AIUActivityProfiler 在 libaiupti（读硬件计数器与运行时控制块时间戳）之上实现 IActivityProfiler，SpyreActivityProfiler.cpp 用宏注册；每条 kernel 启动路径加 RECORD_FUNCTION 标记，trace 同时显示主机侧启动开销与设备 kernel 执行。窗口打开时开启 AIUPTI 追踪（计算 kernel、主机与设备间拷贝及同步、内存与 memset 事件、运行时与线程活动），记录写入性能剖析器管理的缓冲区；窗口关闭时刷出并两遍处理，第一遍用关联 ID 把设备活动链回启动它的 CPU 算子，第二遍转成 Kineto trace 事件，每个 Spyre 流在 trace 中有自己的泳道、紧挨 CPU 线程。使用方式与 CUDA 一致：ProfilerActivity.CPU 加 ProfilerActivity.PrivateUse1，key_averages().table() 与 export_chrome_trace() 照常。Spyre 是首个实现该集成的树外后端，约 1480 行 IBM 专属代码移出 PyTorch 依赖树，后端侧只剩宏注册胶水代码。</p>
+<h3>结论</h3>
+<p>IBM Spyre 是首个完整集成 PyTorch 树外性能剖析支持的数据流加速器，与其他 PrivateUse1 后端相比还能暴露设备 memcpy、memset 与运行时活动。这套集成方式与代码可作为其他加速器接入 PyTorch Profiler 的指南：接入成本从维护树内插件或独立性能剖析器，降为实现 IActivityProfiler 并用宏注册；trace 与 CPU 时间线对齐后，主机启动开销与设备执行空隙才能在同一视图中定位。</p>
+<h2>局限</h2>
+<ul>
+<li>单后端实证：注册宏目前只有 Spyre 一个实现者，文中称其为首个实现该集成的树外后端；宏接口在其他类型加速器（非数据流架构、活动类型更复杂者）上的适配成本，未有第二个案例验证。</li>
+<li>无开销数据：文中没有报告开启性能剖析后的运行时开销、缓冲区大小与长窗口追踪的丢事件行为，生产环境常开剖析的可行性无法从本文判断。</li>
+<li>活动覆盖的边界未展开：Spyre 能暴露计算 kernel、拷贝、同步、memcpy、memset 与运行时活动，但各活动的时间戳精度、硬件计数器具体暴露哪些指标、与 CUPTI 侧指标的可比性，文中未细说。</li>
+<li>依赖条件编译：胶水代码受 HAS_AIUPTI 与 USE_KINETO 两个宏守卫，构建配置不满足时性能剖析器静默不注册；排查「PrivateUse1 活动为空」时需先确认构建开关，文中未给诊断路径。</li>
+<li>与既有树内插件的迁移路径未述：已在 Kineto 树内维护插件的厂商如何迁出、迁移期间双注册如何处理、旧插件何时下线，本文只给了 Spyre 从 kineto-spyre 插件迁入 torch-spyre 的结果，没有通用迁移步骤。</li>
+<li>版本信息缺失：文中未标注该宏进入 PyTorch 的具体版本与 torch-spyre 的对应版本，复现时需自行核对两边版本匹配。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>树外后端接 Profiler 的最小路径</strong>：实现 libkineto::IActivityProfiler（name()、availableActivities()、configure() 返回会话对象），在后端仓库内用 REGISTER_PRIVATEUSE1_PROFILER 一行宏注册，最少 7 行胶水代码，不再维护 Kineto 树内插件或独立性能剖析器。</li>
+<li><strong>注册表吸收初始化顺序</strong>：后端库与 Kineto 谁先加载都行，PrivateUse1ProfilerRegistry 在 onKinetoInit() 时转交工厂或立即转交；做插件式集成时把加载顺序问题收进注册表，调用方无需约定链接顺序。</li>
+<li><strong>关联 ID 链回 CPU 算子</strong>：设备活动经运行时传下的关联 ID 链回启动它的 CPU 侧 PyTorch 算子，trace 里 aten 算子与设备 kernel 上下对齐；任何后端想让设备事件与 CPU 时间线对齐，都需要这条关联链。</li>
+<li><strong>主机启动路径加标记</strong>：在每条 kernel 启动路径上加 RECORD_FUNCTION，trace 同时显示主机侧启动开销与设备执行，启动空隙与设备空转才能分开定位。</li>
+<li><strong>两遍处理 trace</strong>：窗口关闭后先做关联、再转 Kineto 事件，采集期只写缓冲区；把昂贵的转换移出追踪窗口，降低剖析对被测负载的扰动。</li>
+<li><strong>每流独立泳道</strong>：向 Kineto 告知设备及其流，trace 中每个设备流有自己的泳道并紧挨 CPU 线程，多流并发与同步等待一眼可见；暴露 memcpy、memset 与运行时活动后，数据搬运与计算的重叠情况也能直接读。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
