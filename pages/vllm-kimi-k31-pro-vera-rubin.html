@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.230 vLLM在Vera Rubin上优化Kimi K3.1 Pro:每GPU吞吐最高达GB300的8.08倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.230 vLLM在Vera Rubin上优化Kimi K3.1 Pro:每GPU吞吐最高达GB300的8.08倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://vllm.ai/blog/2026-12-10-kimi-k31-pro-vera-rubin">https://vllm.ai/blog/2026-12-10-kimi-k31-pro-vera-rubin</a></div>
+<h1>No.230 vLLM在Vera Rubin上优化Kimi K3.1 Pro:每GPU吞吐最高达GB300的8.08倍</h1>
+<ul>
+<li>原文：Optimizing Kimi K3.1 Pro on NVIDIA Vera Rubin: Up to 8× the Throughput of GB300，NVIDIA、Inferact 与 vLLM Team，vLLM 官方博客，2026-12-10 发表</li>
+<li>原文链接：https://vllm.ai/blog/2026-12-10-kimi-k31-pro-vera-rubin</li>
+<li>收藏日期：2026-12-11</li>
+<li>星级：4</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、vLLM、Dynamo、Kimi K3.1 Pro、Vera Rubin NVL72、GB300、DEP、DWDP、DPLB、HBM KV 池、Mooncake、MegaMoE、KDA、SemiAnalysis AgentX</li>
+</ul>
+<h2>一句话要点</h2>
+<p>SemiAnalysis AgentX 上，NVIDIA Vera Rubin NVL72 用 Dynamo 加 vLLM 服务 2.78T 参数的 Kimi K3.1 Pro：预填充高吞吐用 DEP + DWDP、解码高并发用混合 DP8 × (TP4 + DCP4) 加 EP32，DPLB 喂匀锁步 rank，HBM KV 池多出 2,752 GiB 全局 KV 容量，Rubin 专用解码与 MoE/KDA kernel 压低每步耗时，相同交互率下每 GPU 吞吐最高达 GB300 NVL72 的 8.08 倍（每用户 238 token/s 时每 GPU 103.5K token/s），峰值每 GPU 175.8K token/s，单请求每用户 885 token/s。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>这不是单点 kernel 优化，而是一套完整的 P/D 分离服务配方：预填充与解码按负载各选并行布局，路由器、调度器、全局 KV 存储与 kernel 一起调，适合当作大 MoE 模型在新一代机柜级硬件上的部署参考。</li>
+<li>布局分界线给得很具体：预填充低并发用 TP8 + DCP8、高吞吐用 DEP + DWDP；解码以每 GPU 约 1.5 个请求为界，低并发用 TP16 + DCP16，高并发用混合 DP8 × (TP4 + DCP4) 加 EP32。每个选择都附带显存账与步时间账。</li>
+<li>DWDP 与 HBM KV 池把“权重怎么放”直接变成“KV 容量有多少”：稠密权重分片腾出的 HBM 不闲置，而是并入 Mooncake 全局 KV 池，最大吞吐点前缀缓存命中率保持 95.5%。</li>
+<li>kernel 部分同时覆盖低 batch 与高 batch 两个极端：低延迟解码路径 batch 1 快 1.57 倍、batch 10 快 3.2 倍；高批量 MoE 层最高快 2.8 倍，KDA 解码快 3.8 倍，并解释了 Rubin 双 die 本地 HBM 带宽为何要让专家权重按 die 放置。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>结果口径</strong>：SemiAnalysis AgentX 上，Vera Rubin NVL72 的 Dynamo 加 vLLM 与 GB300 NVL72 在相同交互率下比较，每 GPU 吞吐最高达 8.08 倍，对应点为每用户 238 token/s、每 GPU 103.5K token/s；峰值吞吐为每 GPU 175.8K token/s，单个请求可达每用户 885 token/s。8.08 倍是相同交互率下的最高倍数，不是所有负载点都恒定 8.08 倍。</li>
+<li><strong>模型与瓶颈</strong>：Kimi K3.1 Pro 是 2.78T 参数 MoE，每 token 活跃参数约 105B，93 层中 Kimi Delta Attention（线性注意力）与稀疏注意力约按 3:1 混合。低并发时每步延迟决定速度，请求要摊到更多 GPU；高并发时每 token 的专家权重字节数与 KV 显存决定吞吐。预填充与解码瓶颈不同，因此各用一套随负载变化的布局。</li>
+<li><strong>预填充高吞吐用 DEP + DWDP</strong>：高负载、同样每 GPU 8K 个新 token 时，DEP 预填充比 TP8 + DCP8 快约 1.5 倍。数据并行把完整请求分给每张 GPU，稠密层不需要集合通信，每个 kernel 都拿到大块且独立的工作。</li>
+<li><strong>纯 DEP 的显存问题</strong>：DEP8 每张 GPU 持有约 180 GiB 路由专家分片，再加一份完整的 68 GiB 稠密权重，加载时爆显存；DEP16 虽装得下，但 16 个 rank 在每个 MoE 层同步，最慢 rank 决定全组节奏。</li>
+<li><strong>DWDP 如何解</strong>：Distributed Weight Data Parallelism（分布式权重数据并行）在 TensorRT LLM 中开发；每张 GPU 只保留稠密权重的一个分片，其余部分提前两层经 NVLink 从同伴处取，路由专家仍走专家并行。它适合 Rubin 的原因是 NVL72 机柜内 72 张 GPU 共享一个 NVLink 域，且预填充 chunk 足够长，能把拷贝藏在计算后面。</li>
+<li><strong>DWDP 的两个收益</strong>：一是 DEP 在 8 张 GPU 上装得下，P/D 分离下预填充容量可按 8 张 GPU 一档增减，锁步 rank 更少、独立预填充队列更多；二是更多 KV 显存，DEP16 上每 GPU KV 缓存从 71 GiB 提到 129 GiB，每张预填充 GPU 腾出 58 GiB HBM。中等并发下两个 DEP8 + DWDP8 组胜过一个 DEP16 组；最大吞吐点 KV 容量成为约束时，空闲 HBM 最多的 DEP16 + DWDP16 胜出。</li>
+<li><strong>预填充低延迟用 TP8 + DCP8</strong>：低并发时一次只有几个提示词到达，DEP 让每个提示词只跑在一张 GPU 上；TP8 + DCP8 把提示词拆到全部 8 张 GPU，TTFT 更低。预填充布局的选择本质上是吞吐与单请求完成时间之间的取舍。</li>
+<li><strong>解码布局以每 GPU 约 1.5 个请求为界</strong>：每 GPU 约 1.5 个请求以下，TP16 + DCP16 最快；每 GPU 1/4 个请求及以下时，它比 DP 布局快 2 倍至 3.5 倍，因为 TP 拆矩阵运算、DCP 按位置拆每个请求的缓存上下文，每张 GPU 每步只读 1/16 的权重与上下文。</li>
+<li><strong>解码高并发用混合 DP8 × (TP4 + DCP4) 加 EP32</strong>：DP 把请求分给 4 张 GPU 一组，组内 TP4 与 DCP4 拆稠密工作与每个请求的上下文，MoE 层把 token 路由到整个解码引擎。DP 布局在每 GPU 4 个请求以内步时间平在 13 ms 至 16 ms；EP32 每 GPU 读 44.6 GiB 专家字节，只有 EP16 的 89.1 GiB 的一半，每 GPU 2 个至 16 个请求时快 2 ms，并能装下每 GPU 36 个请求，而不是 26 个。</li>
+<li><strong>解码不用纯 DEP 的原因</strong>：DEP16 与 DEP32 只比混合布局慢 1 ms 至 2 ms，但每张 GPU 都保留完整的 68 GiB 非专家权重。混合布局在 4 张 GPU 间共享这份权重，每 GPU 多留 51 GiB KV，每步少读 4 倍稠密字节，每个引擎的锁步 rank 从 32 个降到 8 个。</li>
+<li><strong>DPLB 第一层：上下文感知路由</strong>：数据并行预填充 rank 锁步前进，步长等于最忙 rank 的时长；各 rank token 数已近乎相等（最忙与均值之比在 1.10 以内），但长上下文注意力工作量并不相等。Dynamo 路由器同时选预填充实例与 DP rank，按未缓存 token 数、缓存上下文上的注意力代价与已排队工作量估计完成时间，把请求送到预计完成最早处。节点匹配的 C512 上，这带来 +7% 吞吐，P90 TTFT 降 13%，P99 TTFT 降 45%。</li>
+<li><strong>DPLB 第二层：每步时间预算</strong>：vLLM 调度器把每个 rank 的步长按估计时间封顶，而不是按 token 数，并把长提示词排在最后。DEP16 服务器内 A/B 显示，每步花在等最忙 rank 上的占比从 30.0% 降到 24.5%，预填充吞吐提升 10% 至 14%。</li>
+<li><strong>HBM KV 池解决最大吞吐点的容量约束</strong>：智能体会话在轮次之间闲置，每个会话常常超过 100K token 的上下文必须保持缓存，下一轮才能命中前缀缓存；超出存储后上下文被淘汰，未命中变成长上下文重新预填充，继续加并发反而降低吞吐。全局 Mooncake 池横跨每个托盘的主机 DRAM，任意预填充 rank 可经 RDMA 加载任意会话前缀；HBM KV 池让每张预填充与解码 GPU 把服务不需要的 HBM 交给 Mooncake 作为 HBM 切片，加入同一全局池。C2176 下多出 2,752 GiB（每张预填充 GPU 42 GiB、每张解码 GPU 44 GiB），在 17,824 GiB 主机 DRAM 之上多 15%，实测一小时内前缀缓存命中率保持 95.5%。</li>
+<li><strong>低延迟专用解码路径</strong>：起点是 vLLM 现有专用解码后端，每一步跑成一张 CUDA 图，内含 PDL 链式连接的 CuTe DSL kernel，跨 GPU 通信在 kernel 内部完成。在此之上为 Rubin 重新调优分发表，并把许多等整个 kernel 跑完的交接改成细粒度信号：KDA 头在上一个 MoE 尾部收尾时流式读入权重，o-proj 在头的输出上启动，专家在路由一落地就启动；Rubin MoE 专家 kernel 内含激活融合，共享专家与路由专家重叠；融合 KDA 头把投影与递推放进一个线程块簇 kernel，每步只写一次递推状态；草稿 token 在每张 GPU 的词表分片上校验，完整词表 logits 不在 GPU 间汇聚；跨 GPU top-k 归约走 NVLink 多播，稀疏注意力先在本地候选上启动。合计 batch 1 解码步快 1.57 倍、batch 10 快 3.2 倍。</li>
+<li><strong>高吞吐 MegaMoE</strong>：构建在 FlashInfer MegaMoE 之上，token 分发、路由专家与合并跑在一个持久化 kernel 里；用对称内存竞技场替代 NVSHMEM，每步专家大小交换缩小 32 倍，分发流水线更深，tile 按形状调优，输入归一化折进合并，输出保持逐位一致。高 batch 下 MoE 层 EP16 时比基线快 1.8 倍、EP32 时快 2.8 倍。</li>
+<li><strong>专家权重按 die 放置</strong>：每张 Rubin GPU 有两个 die，本地 die 读 HBM 约 18 TB/s，权重跨两个 die 条带化时约 13 TB/s。每个专家的权重放在一个 die 上，tile 只在该 die 的 SM 上跑，EP16 解码规模下 MoE kernel 时间降 16% 至 18%。这条经验的本质是让计算落在持有权重的 die 上，避免把本地带宽优势让给跨 die 条带化。</li>
+<li><strong>持久化 KDA 解码 kernel</strong>：不用 Triton 校验加单独提交 kernel，改用一个持久化 kernel，每个 SM 循环处理（请求，头）对：读 64 KiB FP32 状态，折入上一步接受的 token，写检查点，解 8×8 delta 规则方程组，再施加 RMSNorm、门控与 MXFP8 量化。仅这个 kernel 就把一层从 162.3 µs 降到 42.7 µs，KDA 解码整体快 3.8 倍。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>每个阶段用对的并行布局</h3>
+<p>预填充低并发用 TP8 + DCP8，把单个提示词拆到 8 张 GPU 压 TTFT；高吞吐用 DEP8 或 DEP16 加 DWDP，让每张 GPU 独立处理完整请求、稠密层免集合通信。纯 DEP8 因约 180 GiB 专家分片加 68 GiB 完整稠密权重而装不下，DWDP 只保留稠密权重分片、其余提前两层经 NVLink 预取，使 DEP8 装得下，并把 DEP16 每 GPU KV 缓存从 71 GiB 提到 129 GiB。中等并发偏好两个 DEP8 + DWDP8 组，最大吞吐点偏好空闲 HBM 最多的 DEP16 + DWDP16。</p>
+<p>解码以每 GPU 约 1.5 个请求为分界：以下用 TP16 + DCP16，每 GPU 每步只读 1/16 权重与上下文；以上用混合 DP8 × (TP4 + DCP4) 加 EP32，EP32 把每 GPU 专家读取量从 EP16 的 89.1 GiB 降到 44.6 GiB，可装请求数从每 GPU 26 个提到 36 个。纯 DEP 虽只慢 1 ms 至 2 ms，但每 GPU 保留完整 68 GiB 非专家权重，混合布局共享后每 GPU 多留 51 GiB KV、少读 4 倍稠密字节、锁步 rank 从 32 个降到 8 个。</p>
+<h3>引擎：均衡的 rank 与更多 KV 容量</h3>
+<p>DPLB 分两层：Dynamo 路由器做上下文感知路由，按未缓存 token、缓存注意力代价与排队工作量选预填充实例和 DP rank，C512 上吞吐 +7%、P90 TTFT 降 13%、P99 TTFT 降 45%；vLLM 调度器用每步时间预算替代 token 数预算并把长提示词排最后，DEP16 上等待最忙 rank 的占比从 30.0% 降到 24.5%，预填充吞吐提升 10% 至 14%。</p>
+<p>HBM KV 池针对最大吞吐点的 KV 容量约束：会话上下文常超过 100K token，淘汰即触发长上下文重新预填充。Mooncake 全局池原本横跨主机 DRAM，HBM KV 池再把预填充与解码 GPU 的空闲 HBM 做成切片加入同一池；C2176 下多出 2,752 GiB，在 17,824 GiB 主机 DRAM 之上多 15%，一小时内前缀缓存命中率保持 95.5%。DWDP 腾出的 58 GiB/预填充 GPU 与解码余量在这里被真正变现。</p>
+<h3>接近光速的 kernel</h3>
+<p>低 batch 的瓶颈是长链短 kernel 与跨 GPU 同步。专用解码路径把一步做成 CUDA 图，PDL 链式 CuTe DSL kernel 内完成跨 GPU 通信，再用细粒度信号替代整 kernel 交接，配合 Rubin MoE 专家 kernel、融合 KDA 头、分片校验与归约下方稀疏注意力，batch 1 快 1.57 倍、batch 10 快 3.2 倍。</p>
+<p>高 batch 的瓶颈是 MoE 字节搬运与 KDA 状态处理。MegaMoE 把分发、路由专家与合并放进一个持久化 kernel，对称内存竞技场替代 NVSHMEM，专家大小交换缩小 32 倍；专家权重按 die 放置，利用本地 die 约 18 TB/s 对跨 die 条带化约 13 TB/s 的 HBM 带宽差，EP16 下 MoE kernel 时间再降 16% 至 18%。持久化 KDA kernel 每层从 162.3 µs 降到 42.7 µs。合计高 batch MoE 层最高快 2.8 倍，KDA 解码快 3.8 倍。</p>
+<h2>局限</h2>
+<ul>
+<li>结果绑定特定组合：Kimi K3.1 Pro、Vera Rubin NVL72、Dynamo 加 vLLM、SemiAnalysis AgentX 智能体负载。换模型结构、上下文分布、并发区间或硬件代际，8.08 倍与各布局分界线都不能直接外推。</li>
+<li>8.08 倍是相同交互率下的最高倍数，对应每用户 238 token/s 的工作点；峰值每 GPU 175.8K token/s 与单请求每用户 885 token/s 是不同工作点，不能把三者理解为同一配置同时达到。</li>
+<li>布局需要随负载切换：预填充在 TP8 + DCP8 与 DEP + DWDP 之间、解码在 TP16 + DCP16 与混合 DP8 × (TP4 + DCP4) 加 EP32 之间都有明确适用区间，原文没有展开线上动态切换的成本、触发策略与抖动控制。</li>
+<li>DWDP 依赖机柜级 NVLink 域与足够长的预填充 chunk 来隐藏稠密权重预取；跨机柜、短提示词或互联带宽受限时，提前两层取权重的收益需要重新评估。</li>
+<li>HBM KV 池的 2,752 GiB 增量与 95.5% 命中率来自 C2176 配置和一小时实测；会话上下文长度、闲置时长与淘汰策略变化时，容量收益和命中率都会变。</li>
+<li>kernel 收益有明确适用域：低延迟路径数字来自 batch 1 与 batch 10，高吞吐 MegaMoE 的 1.8 倍与 2.8 倍分别对应 EP16 与 EP32；中间 batch、其他专家规模与路由倾斜下需要重新测。</li>
+<li>原文未给成本、功耗与 TCO 口径，吞吐倍数不能直接换算成每美元 token 或每瓦 token 的结论。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>按阶段与负载选布局，而不是一套并行走天下</strong>：预填充看并发高低在 TP + DCP 与 DEP 之间切换，解码看每 GPU 请求数是否越过约 1.5 在 TP + DCP 与混合 DP × (TP + DCP) 加宽 EP 之间切换；先测分界线，再定默认配置。</li>
+<li><strong>稠密权重分片、专家权重并行</strong>：DWDP 只分片稠密权重并提前两层预取，路由专家仍走专家并行；判据是哪类权重复制成本低、哪类搬运量太大。腾出的显存要同步规划用途，否则只是账面空闲。</li>
+<li><strong>把空闲 HBM 变成全局 KV 容量</strong>：预填充与解码的 HBM 余量做成 Mooncake 切片并入主机 DRAM 全局池，任意预填充 rank 经 RDMA 加载任意会话前缀；最大吞吐点先查 KV 容量与淘汰，而不是先加并发。</li>
+<li><strong>锁步系统按时间均衡，不按 token 数均衡</strong>：路由层用未缓存 token、缓存注意力代价与排队量估计完成时间，调度层用每步时间预算封顶；token 数相等不等于注意力工作量相等。</li>
+<li><strong>宽 EP 的账要算专家字节</strong>：EP32 对 EP16 的收益来自每 GPU 专家读取量减半（44.6 GiB 对 89.1 GiB）与可装请求数上升；评估 EP 宽度时同时看步时间、每 GPU 权重字节与 KV 余量。</li>
+<li><strong>低 batch 去同步，高 batch 少搬字节</strong>：低 batch 用 CUDA 图、细粒度信号与分片校验去掉启动和汇聚；高 batch 用持久化 kernel 融合分发、专家与合并，并把专家权重放在读取它的 die 上。</li>
+<li><strong>状态型注意力单独做持久化 kernel</strong>：KDA 这类每步要读状态、折入接受 token、写检查点再解小方程组的算子，适合一个 SM 循环处理（请求，头）对的持久化 kernel，避免校验与提交拆成两个 kernel 的往返。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
