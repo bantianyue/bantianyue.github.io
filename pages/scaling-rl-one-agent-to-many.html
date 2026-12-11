@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.234 TRL异步GRPO把RL从单个Agent扩到多Agent团队:思考,交互,协作三条扩展轴 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.234 TRL异步GRPO把RL从单个Agent扩到多Agent团队:思考,交互,协作三条扩展轴</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://huggingface.co/spaces/lewtun/scaling-rl-from-one-agent-to-many">https://huggingface.co/spaces/lewtun/scaling-rl-from-one-agent-to-many</a></div>
+<h1>No.234 TRL异步GRPO把RL从单个Agent扩到多Agent团队:思考,交互,协作三条扩展轴</h1>
+<ul>
+<li>原文：Scaling RL from One Agent to Many，Lewis Tunstall（Hugging Face）演讲幻灯片，工作由 Amine Dirhoussi、Quentin Gallouédec 与 Kashif Rasul 主导，36 页</li>
+<li>原文链接：https://huggingface.co/spaces/lewtun/scaling-rl-from-one-agent-to-many</li>
+<li>收藏日期：2026-12-11</li>
+<li>星级：4</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程、Agentic RL、TRL、异步 GRPO、AsyncGRPOTrainer、多 Agent、集体奖励、Masked IS、score centering、always-forking、前缀树、Avalon-M1、s³</li>
+</ul>
+<h2>一句话要点</h2>
+<p>RL 占 Anthropic 与 OpenAI 实验室算力的比例从 2024 年一季度的 4% 升到 2026 年四季度估计的 55%（预训练只剩 7%），rollout 也从单轮 completion 变成中位 93 分钟、249 轮的多轮轨迹与多 Agent 团队 episode；Hugging Face 的 TRL 团队把 Agentic RL 扩展拆成思考、交互、协作三条轴，共用同一台生成、打分、训练、同步权重的 RL 引擎：异步 GRPO 加在途权重同步把 Olmo 3 的 RL 吞吐从 881 token/s 提到 2,949 token/s（3.3 倍），自适应 KV 上限把平均 rollout 延迟从 81 秒降到 21 秒（3.9 倍）、过期丢弃率从 28% 降到 0%；always-forking 与前缀树让多轮轨迹每个采样 token 的梯度精确成立；集体奖励广播让 s³ 在 N=4 时留出成功率达 93%（个体奖励 13%），TRL 里两个小子类、零核心改动即可训异步多 Agent 蜂群，Qwen3-0.6B 蜂群 50 次更新把留出成功率从 4.7% 提到 60.9%。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>这是 Agentic RL 系统设计的一张完整地图：经验单位从 completion 放大到 trajectory 再到 team episode，每放大一级，引擎不变，但系统问题逐级换账：思考轴是长尾与 off-policy，交互轴是 token 精确性，协作轴是集体信用分配。三条轴放在一起看，才能看清 TRL 的 AsyncGRPOTrainer 为什么长成现在这样。</li>
+<li>异步化收益与代价都给了可核对的数字：静态批处理在 Olmo 3 的 32K 设置下浪费 54% 算力，连续批处理加在途权重同步换来 3.3 倍吞吐，代价是混合版本 rollout 与双重 off-policy；两个修正（Masked IS bound 方差、score centering 去漂移）分别对症，不是笼统的「异步加修正」。</li>
+<li>在途并发的 KV 上限是容易被忽略的反直觉点：16 个在途平均延迟 3.4 秒、6 个在途只有 1.9 秒，超过 KV 缓存容量后多余 rollout 只是等待或被抢占。自适应上限把延迟降 3.9 倍、过期丢弃归零，代价仅是生成吞吐低 16%。</li>
+<li>BPE token 漂移是多轮 RL 的隐藏 bug，定位到单个 token ID：第二轮 prompt 重渲染后位置 204 的 ID 从 382 变成 624，旧做法 realign 让 46 个采样 token 里 26 个失去梯度。always-forking 加前缀树以多花 2% 计算换回 46/46 个 token 的精确梯度，打包比还从 1.78 倍升到 2.24 倍。</li>
+<li>协作轴的证据链完整：提示词蜂群在 ProgramBench 上已快 3 到 6 倍但缺集体信用分配；Avalon-M1 的层级与评审规范从集体奖励中涌现；s³ 共享奖励 93% 对个体奖励 13%；最后落到 TRL 两个子类、2 张 H100 约 4.8 小时的可复现实验，50 次更新 4.7% 到 60.9%。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>RL 成为训练算力主体</strong>：后训练与 RL 占 Anthropic 加 OpenAI 实验室算力的比例，从 2024 年一季度的 4%（二季度 5%）升到 2025 年二季度的 14%，2025 年四季度与预训练曲线交叉，升到 2026 年四季度估计的 55%，推理 38%，预训练只剩 7%。开源权重模型同理：DeepSeek-R1（671B 总参数、37B 活跃）预训练 2.66M GPU 小时、RL 只有 0.14M；Reflection Beam（501B 总参数、23B 活跃）预训练 3.23M GPU 小时、RL 约 7.06M。推理训练算力前沿每 3 到 5 个月增长 10 倍，整体训练算力前沿每年增长 4 倍。</li>
+<li><strong>rollout 变成长尾负载</strong>：各领域 rollout 中位时长从指令遵循、视觉问答的 2 分钟（单轮），涨到工具使用 12 分钟、13 轮，网络研究 51 分钟、89 轮，软件工程 93 分钟、249 轮。同一轮训练内部长尾更陡：rollout 时长中位 8 分钟、p99 4 小时，相差 30 倍；每条 rollout 的 token 数中位 43K、p99 1.5M，相差约 35 倍。多 Agent 团队把预算推得更远：GPT-5.6 在 BrowseComp 上从 1 个 Agent 低强度 2.0K token、69% 准确率，到 16 个 Agent 最高强度 144K token、93%；Opus 5.5 团队从 1 个扩到 100 个 Agent 共同工作 24 小时，知识库与 Lean 证明两项分数分别从 0.53 升到 0.74、0.39 升到 0.68。</li>
+<li><strong>三条扩展轴共用一台引擎</strong>：思考轴的经验单位是 completion（一个问题、一段推理 token、一个答案、一个奖励），扩展方式是更长的推理；交互轴的经验单位是 trajectory（模型动作与环境观测交替），扩展方式是更多环境轮次；协作轴的经验单位是 team episode（多个 Agent 并行行动、互相发消息、共享一个奖励），扩展方式是更多协作 Agent。三条轴共用生成、打分、训练、同步权重同一台 RL 引擎，扩展经验单位时引擎不变，变的是每一步的数据形态与随之而来的系统问题。</li>
+<li><strong>同步屏障的代价</strong>：GRPO 循环是旧策略 πold 对每个 prompt 采样一组 completion 并记录 log πold，验证器打分、组内归一化得优势 Âi（奖励减组均值再除组标准差），当前策略 πθ 以截断的 token 级更新（每 token 共享同一 Âi）训练后同步权重。同步 on-policy 无论共置布局还是专用池布局，问题相同：每张 GPU 都在等最慢的那条 rollout，推理池等长尾、训练池等整批。异步 off-policy 把两边解耦，样本经队列流动、权重定期同步，代价是样本到达训练侧时落后 1 到 k 步，陈旧度有界但不为零。</li>
+<li><strong>连续批处理加在途同步换 3.3 倍吞吐</strong>：静态批处理浪费比例等于 (max − mean) / max，Olmo 3 在 32K 设置下为 54%。连续批处理把生成组织成槽位、槽位一空就填新序列，再叠加在途权重同步（权重版本在生成中途切换、槽位永不阻塞），Olmo 3 的 RL 吞吐阶梯为：Olmo 2 基线 881 token/s，加连续批处理 975，加更好的线程组织 1,358，再加在途更新 2,949 token/s，总计 3.3 倍。代价是同一条 rollout 可以横跨 v5、v6、v7 三个权重版本，批次变成混合版本。</li>
+<li><strong>混合版本批次是双重 off-policy</strong>：总重要性比 πθ/μ 拆成两项之积：πθ/πold 是策略陈旧（同一引擎、不同权重版本，逐 token 按采样时版本 vk 以 πv7/πvk 重新加权），πold/μ 是训练与推理不一致（同一权重、不同数值实现，即使版本差 Δ=0 也存在），来源包括核函数随 batch 大小与 MoE 路由变化、LM head 用 BF16 还是 FP32 算 logits、采样温度与 top-k、top-p 实现差异；ScaleRL 的渐近奖励里 BF16 head 为 0.52、FP32 head 为 0.61，差距缩小但不消失。对策是记录生成器实际的 log-prob（μ），而不是在训练器上重算。</li>
+<li><strong>两个修正分工明确</strong>：Masked IS 把重要性权重定义为 ρ 乘以指示函数 1[0.5 ≤ ρ ≤ 5]，不分 Â 的符号，ρ 超出 [0.5, 5.0] 的 token 直接丢弃，每个权重至多 5 倍，bound 住方差；对比 PPO/GRPO 的 clip（ε=0.2）在 Â 小于 0 时权重无上界、离群 token 可以主导梯度。掩码破坏分数的零均值性质、即使 Â 是常数 πθ 也会漂移，score centering 在梯度里减去逐位置中心化项 m（采样器 top-K log-prob 在该位置的均值，如 K=8），每个 token 的期望漂移归零，与 Â 取值无关。</li>
+<li><strong>AsyncGRPOTrainer 的落地形态</strong>：四个独立运行的部件靠一条带版本的队列连接：vLLM server 用 4 张 GPU 提供推理并持有当前权重版本；Rollout 进程在 CPU 上跑 AsyncRolloutLoop（setup/close 管理启停、filter_prompt 决定保留或跳过 prompt、generate_one 生成一条带工具的 rollout、奖励在 rollout 侧计算、compute_advantages 每组算一次）；打分后样本进队列，v5、v6、v7 样本并存；Trainer 用 4 张 GPU 训练，先丢弃过期样本，再 tree-pack、compute_loss、优化器步进，每步后权重同步一次。带框的方法都可以被子类重写，这是协作轴零核心改动复用的前提。</li>
+<li><strong>不刷 KV 缓存的在途权重同步协议</strong>：四步：暂停 vLLM（模式 keep，KV 缓存原样保留、运行中请求原地冻结，版本号升到 v7）；跳过冻结参数，其余参数按顺序打包成 1 GB 的桶，所有 rank 每次共同参与一次 full_tensor() gather、rank 0 负责打包；经 NCCL 广播并加载，桶满 1 GB 就发给 vLLM 并释放，内存里从不驻留整个模型；在 v7 上恢复在途 rollout，v6 的 KV 配 v7 权重是 off-policy 的、在损失里修正，rollout 进程同时更新 model_version 与 cache_salt。全量权重走 NCCL 桶、推理侧是普通权重；LoRA 适配器从磁盘经 HTTP 加载，不走 NCCL。</li>
+<li><strong>自适应 KV 上限把延迟降 3.9 倍</strong>：在途并发瓶颈在 KV 缓存：示例里 KV 共 36 个块、每块 16 个 token，16 个请求在途时全部占满，没有空闲块时 vLLM 抢占一个请求、释放块、之后再重算；平均延迟 16 个在途时 3.4 秒、6 个在途时 1.9 秒。TRL 的控制器每 5 秒轮询 vLLM：KV 占用冲过 80% 就把上限砍 30%，KV 低于 60% 且无人等待就把上限抬高 25%。固定 512 个在途时 rollout 延迟均值 81 秒、28% 因过期被丢弃；自适应上限把在途数稳在约 117 个，延迟降到 21 秒（3.9 倍），过期丢弃率降到 0%，代价是生成吞吐从 32k token/s 降到 27k token/s（低 16%）。</li>
+<li><strong>多轮 GRPO 只改掩码</strong>：循环与单轮完全相同，只换数据形态：行为策略 μ 加沙盒对每个任务采样 G=4 条多轮 rollout，动作 a 与观测 o 交替，记录 token、log μ 与掩码；验证器给每条 episode 一个终端奖励、组内归一化成优势；只有掩码 mt=1 的 token（模型自己的动作）共享优势，观测 token 掩码为 0、梯度不落在环境 token 上；掩码版 token 更新在 GRPO 损失里乘上掩码 mi,t 并按掩码 token 总数归一化，ρi,t 的条件从 prompt 换成历史 hi,&lt;t。</li>
+<li><strong>BPE token 漂移与 always-forking</strong>：多轮训练的隐藏 bug 来自 BPE 分词：Qwen3-1.7B、计算器工具示例中，第一轮 prompt 199 个 token、采样 31 个、训练器持有 230 个；第二轮经聊天模板重渲染后，前 199 个相同、31 个采样 token 里 30 个相同，唯独位置 204 的 .↵ ID 从 382 变成 624，第二轮 prompt 不再以持有 token 开头。保留持有 ID 会读到模板从不写出的形态，保留重渲染结果则 ID 624 从未被采样、没有 log μ。旧做法 realign 拼成一行 265 个 token，46 个采样 token 只有 20 个被训练；always-forking 分成两行（230 与 265 个 token），46/46 个采样 token 全部被训练。Qwen3-1.7B 在 GSM8K 加计算器、单个种子上：带掩码 token 的边界 realign 为 42%、always-fork 按构造为 0%，每次 realign 掩掉约 47 个 token，前缀树打包比从 1.78 倍升到 2.24 倍，每 micro-batch 前向加反向从 1.76 秒变 1.80 秒（多花 2% 计算），奖励 0.87 对 0.88 相当。</li>
+<li><strong>前缀树与欧拉游程树注意力</strong>：分叉行共享前缀，按 (token, 位置) 为键合并成前缀 trie（示例 16 个 token 变 8 个节点），按 DFS 顺序打包、RoPE 位置随行走保持不变，前向与反向计算减半；损失映射按索引 gather 不按位置掩码，每个损失项 j 等于 Âj 乘以 log πθ(yj | hpred[j])，共享节点上的多份梯度相加。注意力可见性用欧拉游程编码：q 看得见 k 当且仅当 tin[k] ≤ tin[q] 且 tin[q] 小于 tout[k]（k 是 q 的祖先），只需 2 次 gather、2 次比较，是合法的 mask_mod；经 create_block_mask（BLOCK_SIZE=128）生成块掩码再 torch.compile(flex_attention)，落到 Triton 或 FlashAttention-4；640 个 token、128 token 分块的例子里 25 个块有 12 个从不加载，稀疏度 48%。</li>
+<li><strong>白盒与黑盒两条接入路线</strong>：白盒里训练器拥有循环，每个 token ID 与 μ 都在手边；黑盒里 harness 拥有循环，训练器只看得见模型 API 调用，接法是在模型 API 处拦截：每个 rollout 一个 Harbor 沙盒，Claude Code、Codex、OpenCode 各用自己的循环、工具与压缩且不做修改，OpenEnv 捕获代理记录每一次模型调用（每个 rollout 一个 session key），把 TrainingTrace（token ID、行为 log-prob、损失掩码）送给跑异步 GRPO 的 TRL Trainer。记录文本、事后重分词是错的：编辑过的空白、修复过的 JSON 产生模型从未采样过的 ID，μ 没记录则事后重算使 ρ=πθ/μ 恒等于 1；在代理处记录 ID 则 prompt_ids、sampled_ids、log μ、loss_mask 原样保存、永不重编码，top_p=1 把 ρ 从 0.985 至 0.993 提到 0.9984 至 0.9999，各次调用按精确 token 前缀串联、正好接上分叉与前缀树。</li>
+<li><strong>提示词蜂群已更快，但缺集体信用分配</strong>：SwarmChat 实测 GPT-6-Luna 在 10 个命令行程序上跑 ProgramBench，8 个 Agent 约 6 小时到达单 Agent 17.5 小时才到达的通过率（快约 3 倍）；到达约 81% 通过率时单 Agent 用 225M token、6 小时，8 个 Agent 用 306M token（多 36%）、只用 1 小时（快 6 倍），6 小时发了 2,482 条消息、共享 git 工作区、零多 Agent RL 训练。缺三样：闲聊与冗余 token（16 个 Agent 1 小时烧 606M token、多 169%，只比 8 个 Agent 高 1.4 个百分点）、临时分工（没有学到的角色与评审习惯）、没有集体信用分配（单干训练出的模型从不因为帮助同伴得到奖励）。</li>
+<li><strong>Avalon-M1：层级与评审从集体奖励中涌现</strong>：把 GRPO 的组换成组织：一个策略 πold 采样 K=16 个组织，每个组织是一个 CEO 加至多 8 名雇员、共享 πold 与公告板、工作区；每个组织一个集体回报 Ri（成员所有时刻奖励之和），组内归一化成优势 Âi 广播给每个 Agent 自己的 token（自己采样的 token 掩码 1，收到的消息与工具输出掩码 0），目标函数 CISPO、财富类环境用 GKPO，没有逐 Agent 信用。训练第 89 步是扁平轮辐（8 名专家直接向 CEO 汇报），第 172 步长出中层管理（Lead Developer 兼架构师、专职 QA）；整个训练中 lead 类雇员占比从约 1% 升到 11%，同行评审占比从 40% 升到 67%，没有硬编码组织架构图。性能随 RL 训练算力、推理时总算力、通信算力强度三条轴一起上升（147 个环境平均 z 分数从约 −0.37 升到约 0.24，通信强度从 3×10¹³ 量级升到 10¹⁴ 量级），三条轴同向移动、相关不等于孤立因果。关键路径口径下（带逐 Agent 时钟重放日志、等待免费），12 个基准平均：组织至多 8 名雇员奖励 +0.041、延迟 1.7 倍，8 个独立 Agent 加选择器 +0.031、3.0 倍，单 Agent 延长思考 +0.036、5.0 倍；奖励相近时学出来的组织比延长思考快约 3 倍完成。</li>
+<li><strong>s³ 共享奖励教会广播</strong>：去中心化路线没有 CEO、没有固定角色：πold 采样 G=8 支队伍、每队 N 个对称同伴共用公告板，每队一个集体奖励 Rg 等于 Sg 乘以 (1 − λ·min(1, 全队轨迹总长/(N·L)))（任一同伴解出 Sg=1，λ=0.25），组内归一化后广播给每个同伴自己的 token，标准 GRPO 损失；A 贴线索、B 用笔记解出，两人同得 +Âg，帮助行为被强化，信用粗粒度靠比较 G=8 支队伍把噪声平均掉。信息聚合任务上 Qwen3-0.6B、N=4、6 个种子的留出成功率：个体奖励 13%，在线 SFT 35%，s³ 共享奖励 93%，训练预算相同。零样本泛化到更大蜂群（N=4 训练、不重训评 N=1 到 16）：8 个 Agent 时 s³ 为 55%、最佳基线 2%（26 倍），16 个 Agent 是天花板、所有方法约等于 0%。</li>
+<li><strong>TRL 两个子类训蜂群，50 次更新 4.7% 到 60.9%</strong>：流水线不变（vLLM server 一个策略、带前缀缓存与自适应 KV 上限；队列里每队 N=4 行；40k token 打包 micro-batch、每队等权；NCCL 权重同步，max_staleness=4，IS 掩码 0.2 ≤ ρ ≤ 5.0），只需两个小子类、TRL 核心零改动：TeamRolloutLoop 继承 AsyncRolloutLoop，一条 rollout 等于一个 team episode，compute_advantages 先算 G=8 支队伍的优势再除以每队 token 数实现逐队 1/|Tg|，Agent 经 generate_one_turn 做 token ID 采样、零 BPE 重分词；TeamTrainer 继承 AsyncGRPOTrainer，compute_loss 把优势乘以 num_items_in_batch 除以队伍数的缩放因子实现每队等权，损失为负的 1/|B| 乘以各队 1/|Tg| 乘以队内掩码 token 的 mt·ρt·Âg 之和，PPO clip 关闭、无 KL 项。实测 2 张 H100、约 4.8 小时，每队 4 个 Qwen3-0.6B Agent，192 道留出题（每 Agent 握一个 1 到 99 的私有数字、全队返回全部 4 个数字的排序）：50 次更新把留出团队成功率从 4.7% 提到 60.9%（每次更新约 150 支队伍，第 50 次更新时仍在上升、块均值 57.7%）；每队 token 从 13.2k 降到 11.8k（少 11%），每队消息从 4.05 条升到 6.86 条（多 69%），沉默 Agent 占比从 26% 降到 8%。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>RL 成为训练算力主体，rollout 变成长尾负载</h3>
+<p>2024 年推理成为扩展轴：训练时与测试时算力都推高 o1 在 AIME 上的 pass@1，o1 在 AIME 2024 达 74%、GPT-4o 只有 9%。2025 年 OpenAI 从 o1 到 o3、xAI 从 Grok 3 到 Grok 4 各自把 RL 扩大 10 倍，到 GPT-5 时 Epoch AI 估计 RL 已占预训练的 10% 至 200%。2026 年 RL 反超预训练（55% 对 7%），开源权重模型从 DeepSeek-R1 的 RL 0.14M GPU 小时到 Reflection Beam 的约 7.06M。负载形态随之改变：rollout 中位时长从单轮 2 分钟涨到软件工程 93 分钟、249 轮，同轮内时长中位 8 分钟、p99 4 小时相差 30 倍，token 数中位 43K、p99 1.5M 相差约 35 倍；多 Agent 团队（GPT-5.6 的 BrowseComp、Opus 5.5 的 100 Agent 团队）把每条 rollout 的 token 预算成倍放大。rollout 长度相差 30 倍时训练系统如何组织，成为核心问题。</p>
+<h3>三条扩展轴，共用一台 RL 引擎</h3>
+<p>思考轴经验单位是 completion、扩展更长的推理；交互轴经验单位是 trajectory、扩展更多环境轮次；协作轴经验单位是 team episode、扩展更多协作 Agent。三条轴共用生成、打分、训练、同步权重同一台引擎，差别全在经验单位与随之而来的系统问题：思考轴要处理长尾与 off-policy，交互轴要处理掩码与 token 精确性，协作轴要处理团队奖励分配与协调涌现。</p>
+<h3>思考轴：异步 GRPO 与在途权重同步</h3>
+<p>GRPO 循环三步（生成一组、组内比较打分、每 token 共享优势更新并同步权重）先撞上同步屏障：共置与专用池两种布局里每张 GPU 都等最慢的 rollout。异步 off-policy 解耦生成与训练，连续批处理槽位加在途权重同步把 Olmo 3 吞吐从 881 提到 2,949 token/s（3.3 倍），代价是混合版本批次与双重 off-policy（策略陈旧 πθ/πold 加训练推理不一致 πold/μ）。修正分工：记录生成器实际 log-prob，Masked IS 把权重截在 [0.5, 5] 内 bound 方差，score centering 减逐位置均值去掩码漂移。落地为 TRL 的 AsyncGRPOTrainer：vLLM server、CPU 上的 AsyncRolloutLoop、带版本队列、Trainer 四个部件，在途同步四步协议不刷 KV 缓存、1 GB 桶经 NCCL 流式广播。自适应 KV 上限（每 5 秒轮询，占用冲过 80% 砍上限 30%、低于 60% 且无人等待抬高 25%）把在途数稳在约 117 个，平均延迟 81 秒降到 21 秒（3.9 倍），过期丢弃 28% 降到 0%，生成吞吐只低 16%。</p>
+<h3>交互轴：多轮轨迹成为经验单位</h3>
+<p>多轮 GRPO 与单轮同一循环，只换数据形态：(a, o) 交替轨迹、每 episode 一个终端奖励、掩码 mt=1 的动作 token 才进梯度。隐藏 bug 是 BPE token 漂移：第二轮重渲染后单个 token ID 改变（382 变 624），realign 让 46 个采样 token 只有 20 个被训练；always-forking 分行保留全部 46/46 个采样 token 与精确 log-prob，前缀树打包比 2.24 倍、只多花 2% 计算、奖励相当。前缀 trie 把共享前缀只算一次（示例 16 个 token 变 8 个），损失按索引 gather，欧拉游程编码把树可见性变成块稀疏 FlexAttention 核（640 token 例子稀疏度 48%）。接入分白盒与黑盒：黑盒在模型 API 处拦截（Harbor 沙盒加 OpenEnv 捕获代理），harness 不改，ID 与 μ 精确，事后重分词则 ρ 恒等于 1、是错的。</p>
+<h3>协作轴：团队 episode 与集体奖励</h3>
+<p>提示词蜂群在 ProgramBench 上已快 3 到 6 倍（8 个 Agent 1 小时、306M token 到达单 Agent 6 小时、225M token 的约 81% 通过率），但缺集体信用分配、学到的角色与交接时机，还烧冗余 token。集体奖励广播一个优势给全队每个成员：Avalon-M1 中层级（lead 占比 1% 到 11%）与评审规范（40% 到 67%）从奖励中涌现，关键路径口径下组织比延长思考快约 3 倍；s³ 去中心化共享奖励在信息聚合任务上 N=4 留出成功率 93%，对个体奖励 13%、在线 SFT 35%，零样本扩到 8 个 Agent 仍有 55%。复用同一套 AsyncGRPOTrainer 只需 TeamRolloutLoop 与 TeamTrainer 两个子类、核心零改动，2 张 H100 约 4.8 小时把 Qwen3-0.6B 蜂群留出成功率从 4.7% 训到 60.9%，消息多 69%、总 token 少 11%。</p>
+<h3>下一步扩展什么</h3>
+<p>经验单位演进的下一站是开放研究，四个方向被点名：算法上集体信用分配（广播奖励同时付给帮助者与搭便车者，如何估计边际贡献又不压垮合作）；架构上异构蜂群（走出 N 个同一 checkpoint 克隆，合训混合模型尺寸与专家，如前沿规划器加快速执行者）；层级规模上训练可组合子蜂群（扁平蜂群撞协调天花板，嵌套子蜂群分解长程科学与数学问题，如 Navier-Stokes）；控制与对齐上自适应路由与监督（逐任务学会何时想得更久、何时派出一支团队，同时让自治集体保持透明、可操控）。同一台 RL 引擎承载越来越丰富的经验单位。</p>
+<h2>局限</h2>
+<ul>
+<li>载体是 36 页演讲幻灯片而非论文：多组数字来自引用的外部工作（Epoch AI 的算力估计、Olmo 3 吞吐阶梯、ScaleRL、SwarmChat、Avalon-M1、s³），幻灯片只给结论口径，实验设置、种子数与误差范围多数未展开，引用时须回原工作核对。</li>
+<li>算力占比是估计值：RL 占 55%、预训练 7% 是 2026 年四季度的估计，GPT-5 的 RL 占预训练 10% 至 200% 区间极宽，Reflection Beam 等模型数据同样是幻灯片口径，未给来源细节。</li>
+<li>思考轴的 3.3 倍吞吐是 Olmo 3 单一模型与 32K 设置下的阶梯结果，连续批处理、线程组织、在途更新三步的拆分依赖该系统实现；自适应 KV 上限的 81 秒到 21 秒未注明模型与任务配置，生成吞吐低 16% 的取舍在吞吐受限场景未必划算。</li>
+<li>Masked IS 的 [0.5, 5] 截断区间与 score centering 的 top-K（如 K=8）是给定值，幻灯片未给敏感性分析；TRL 蜂群实验的 IS 掩码用的是 0.2 ≤ ρ ≤ 5.0，与思考轴的 [0.5, 5] 不一致，两处口径为何不同未说明。</li>
+<li>always-forking 的对比是 Qwen3-1.7B、GSM8K 加计算器、单个种子，奖励 0.87 对 0.88 的「相当」在单种子下说服力有限；打包比与 2% 计算开销也绑定该任务的轨迹形态。</li>
+<li>协作轴证据多为小模型与合成任务：s³ 与 TRL 蜂群都是 Qwen3-0.6B，TRL 实验是私有数字排序的玩具任务、192 道留出题，60.9% 且第 50 次更新仍在上升说明远未收敛；16 个 Agent 时所有方法约等于 0% 的天花板未给解释。</li>
+<li>Avalon-M1 的三条轴（RL 训练算力、推理时算力、通信强度）同向移动，幻灯片自己注明相关不等于孤立因果；关键路径延迟依赖输入 15k、输出 50 token/s 的速率假设与日志重放口径。</li>
+<li>集体奖励的粗粒度信用是已知代价：广播同时付给帮助者与搭便车者，边际信用估计、异构合训、嵌套子蜂群、逐任务路由都还在下一步清单里，当前形态是同构克隆加扁平蜂群。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>经验单位分级法：先定经验单位（completion / trajectory / team episode），再推系统问题。引擎（生成、打分、训练、同步）保持不变，每放大一级只重算信用、精确性与协调的账，适合给自家 RL 系统做扩展路线图。</li>
+<li>异步化两步走：先连续批处理槽位消除长尾空等，再在途权重同步让槽位永不阻塞；同时接受混合版本批次，把重要性比拆成策略陈旧与训练推理不一致两项分别处理，记录生成器实际 log-prob 而非训练器重算。</li>
+<li>方差与漂移分开修：Masked IS 截断 [0.5, 5] bound 方差（不分优势符号），score centering 减逐位置 top-K 均值去掩码漂移；只做截断不做中心化会留下系统性漂移。</li>
+<li>在途并发贴合 KV 容量：用控制器轮询 KV 占用自适应调上限（冲过 80% 砍 30%、低于 60% 且无人等待抬 25%），目标是延迟与过期丢弃而非生成吞吐峰值；固定大并发在 KV 不足时只是排队与抢占。</li>
+<li>在途同步不刷 KV：暂停 keep 模式保留 KV 与在途请求，参数打包成 1 GB 桶经 NCCL 流式广播、内存不驻留整个模型，恢复后旧 KV 配新权重在损失里修正；LoRA 走磁盘加 HTTP 的另一条路。</li>
+<li>多轮 token 精确性三件套：逐轮与持有 ID 核对、always-forking 保留每个采样 token 的 ID 与 log-prob、前缀树打包共享计算；黑盒 harness 在模型 API 处拦截记录 ID 与 μ，永不事后重分词。</li>
+<li>树注意力用欧拉游程：tin/tout 两个时间戳把祖先可见性变成 2 次 gather 加 2 次比较的 mask_mod，直接落块稀疏 FlexAttention，适用于一切前缀共享的打包场景。</li>
+<li>集体奖励广播的最小实现：组从「一组 completion」换成「一组队伍」，一个优势广播给全队、自己 token 掩码 1、收到消息掩码 0、逐队 1/|Tg| 归一化；已有异步 GRPO 训练器时只需重写 rollout 循环与优势缩放两个子类。</li>
+<li>团队快慢量关键路径不量总 token：带逐 Agent 时钟重放日志、等待免费，用依赖链长度比较组织、独立 Agent 加选择器、延长思考三种扩展方式的真实延迟收益。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
