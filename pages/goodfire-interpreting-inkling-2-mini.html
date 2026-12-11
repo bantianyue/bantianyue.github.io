@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.232 Goodfire拆解Inkling 2 Mini:循环层能给自己写信,还能读未来的层 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.232 Goodfire拆解Inkling 2 Mini:循环层能给自己写信,还能读未来的层</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.goodfire.com/research/interpreting-inkling-2-mini/">https://www.goodfire.com/research/interpreting-inkling-2-mini/</a></div>
+<h1>No.232 Goodfire拆解Inkling 2 Mini:循环层能给自己写信,还能读未来的层</h1>
+<ul>
+<li>原文：Interpreting Inkling 2 Mini，Goodfire 研究博客</li>
+<li>原文链接：https://www.goodfire.com/research/interpreting-inkling-2-mini/</li>
+<li>收藏日期：2026-12-11</li>
+<li>星级：4</li>
+<li>主题：MoE 架构</li>
+<li>标签：MoE 架构、Inkling 2 Mini、Goodfire、Thinking Machines、循环模型、注意力残差、深度方向注意力、跨循环注意力、可解释性、离群激活、logit-lens、tuned-lens、coda-lens</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Goodfire 拆解 Thinking Machines 的开放权重模型 Inkling 2 Mini（24 层分 4 块、中间两块循环三遍）：没有贯穿全网的残差流，信息靠深度方向注意力与跨循环注意力两条通道流动；3.5M 个 MoE 写入向量与 104 个读取器的 3.68 亿对配对分析显示，每块最后一层负责给激活打标记、告诉后面的层与未来循环该读哪一块；单个坐标 d₂₀₂₇ 的 RMS 归一化平均值达 +32.4、占激活平方范数约 46%，在前两遍循环末尾激增通知未来循环读块 3、第三遍末尾转为大幅负值被清理；tuned-lens 与 coda-lens 能很好地解码各遍循环，早期循环的层比标准 Transformer 的早期层更可解释。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>这是架构创新落到内部机制的实证：注意力残差加中间层循环改变了信息流的基本形态，Goodfire 用权重空间与激活空间两条线回答信息怎么流、组件怎么协调、中间状态怎么解码，而不是停留在架构图与基准成绩。</li>
+<li>每层输入可分解为之前各层输出的加权和，是这套架构自带的可解释性红利：贡献份额 s_w 之和恰好为 1，层到层的直接贡献可以直接可视化，类似滑动窗口的近层偏好、跨循环偏读块 3 等动态一眼可见。</li>
+<li>写入者与读取器配对扫描把「协调」量化了：3,538,944 个 MoE 下投影列向量对 104 个注意力读取器做全配对余弦相似度，3,490 对高对齐配对高度集中在每块最后一层，「打标记」不是比喻而是可数的结构。</li>
+<li>巨型离群激活有了明确功能解释：坐标 d₂₀₂₇ 一个坐标占近半平方范数，其写入时机（前两遍循环末尾激增、第三遍末尾清理）与读取侧的 gap 分解（对第 13 层 4 个跨循环读取器分别贡献 17%、19%、11%、6%）互相印证，跨循环通信被压缩到少数坐标上。</li>
+<li>解码工具随架构适配：把最后一块整体当解码头的 coda-lens 与 tuned-lens 在循环上效果很好，说明循环没有让内部计算变得不可读，早期循环层甚至比普通 Transformer 早期层更可解释。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>架构骨架</strong>：Inkling 2 Mini 有 24 层，每层由一个注意力子层加一个 MoE 子层组成。24 层分成 4 块、每块 6 层；第一块（第 1 至 6 层）在输入上运行一次，中间两个核心块（第 7 至 18 层）循环运行三次，最后一块（块 4，第 19 至 24 层）运行一次后解码输出。</li>
+<li><strong>没有贯穿全网的残差流</strong>：注意力残差让每层用注意力从之前的层输出读取，而不是从一条累积的残差流读取；深度方向注意力在块输出上做注意力，每块是 6 层输出之和，各块维护自己各层输出的滚动求和、从零开始，最终输出累积的和。</li>
+<li><strong>两条跨块信息通道</strong>：一是深度方向注意力，读当前块与更早块的输出；二是跨循环注意力，核心块第二、三遍运行时，每个子层用专用的跨循环注意力读取前一遍循环中块 2 与块 3 的输出。每个子层对两条通道各有专用注意力模块；层内注意力子层仍是标准的序列注意力。</li>
+<li><strong>每层输入可逐项分解</strong>：层输入 x 是各块输出的 softmax 混合 x = Σᵢ αᵢrᵢvᵢ（vᵢ 为块 i 输出、rᵢ 为 RMS 归一化项 1/RMS(vᵢ)、αᵢ 为注意力权重）；块输出 vᵢ 又是其各层输出 o_w 之和，于是 x 可分解为之前各层输出的加权和。跨循环消息 m 是前一遍块 2 与块 3 的 softmax 混合，经保留项 κ 与增益项 γ 混入：x′ = κ⊙x + γ⊙m，最终 x′ = Σ_w c_w。</li>
+<li><strong>贡献份额归一</strong>：把输入中属于每个层输出 o_w 的份额定义为投影系数 s_w = (c_w · x′)/‖x′‖²，由于各项之和等于输入，各份额之和恰好为 1。图4 用 400 篇 FineWeb 文档、13,233 个 token 的平均贡献呈现层到层的直接贡献。</li>
+<li><strong>信息流的两条观察</strong>：深度方向注意力更重地关注最近的层，类似滑动窗口；跨循环注意力中后面的循环倾向于关注块 3 而非块 2，块 3 尤其明显，几乎总是关注自己前一遍循环的版本，可能是因为经深度方向注意力它已经能拿到块 2 的信息。</li>
+<li><strong>104 个读取器</strong>：深度方向注意力有 56 个读取器权重（注意力子层 31 个、MoE 子层 24 个、最终输出层之前 1 个）；跨循环注意力在块 2 与块 3 的 12 个循环层每层有 4 个读取器（u_Q、u_K、u_V、u_MoE），共 48 个；合计 104 个读取器决定关注哪些块。</li>
+<li><strong>3.5M 个写入向量</strong>：每个 MoE 有 147,456 个神经元，每个神经元有一个下投影列向量，神经元激活时该向量被加到模型激活上；24 层合计 3,538,944 个可写入激活的权重向量。</li>
+<li><strong>3.68 亿对配对扫描</strong>：3.5M 个写入者与 104 个读取器共 3.68 亿对，测每对余弦相似度的绝对值，取最高的 0.001%，阈值为绝对余弦相似度 0.30，超过阈值的剩 3,490 对。</li>
+<li><strong>每块最后一层负责打标记</strong>：深度方向配对中大部分写入发生在每块最后一层（第 6、12、18 层）：第 6 层主要写给块 4，第 12 层主要写给块 3 与块 4，第 18 层写给块 4。解读为每块最后几层在给激活打标记，让后面的层知道该从哪些在先的块读取。</li>
+<li><strong>跨循环写入集中在块 3</strong>：跨循环配对中块 3 的全部层（尤其最后一层）承担大部分写入，特别是写给第 13 层（块 3 的第一层），让未来循环的第 13 层能从块 3 读取，与信息流分解中观察到的动态一致。</li>
+<li><strong>巨型离群坐标 d₂₀₂₇</strong>：激活按 RMS 归一化后每个向量的平方范数为 d = 2304，若均匀分布每坐标量级应为 1、约占总平方范数 0.043%；坐标 2027（共 2304 个坐标）的 RMS 归一化平均值达 +32.4，占平方范数的 32.4²/2304 ≈ 46%，是量级最异常的坐标。</li>
+<li><strong>d₂₀₂₇ 的写入时机</strong>：在 400 篇 FineWeb 文档、13,233 个 token 上，d₂₀₂₇ 在第 18 层（块 3 末尾）激增：前两遍循环是巨型正尖峰，告诉未来循环从块 3 读取；第三遍循环第 18 层转为大幅负尖峰，推测是因为模型不预期还有未来循环，跨循环通信不再需要，MoE 与注意力头在进入最后一块前清理掉这份重激活。</li>
+<li><strong>d₂₀₂₇ 的读取侧证据</strong>：关注块 2 还是块 3 取决于 gap = u·δ（δ 为前一遍块 3 与块 2 归一化输出之差），可逐坐标分解。以第二遍循环第 13 层为例，d₂₀₂₇ 是其 4 个跨循环读取器 u_Q、u_V、u_K、u_MoE 的 gap 最大贡献者（或第二大），单独贡献分别为 17%、19%、11% 与 6%；贡献最大的前 5 个坐标合计分别占 60%、62%、32% 与 30%，且这 5 个坐标按 RMS 归一化范数排名都在前 15 名之内。</li>
+<li><strong>四种 lens</strong>：logit-lens 把最终解码头作用在中间隐藏状态上；tuned-lens 学习从隐藏状态到最后一层的仿射变换以保留输出分布；J-lens 使用从隐藏状态到最终状态的平均雅可比矩阵；coda-lens 把最后一块（块 4，称 coda）整体作用在隐藏状态上，作用于整个上下文，因为 coda 各层含序列注意力头。</li>
+<li><strong>解码评估口径</strong>：两个指标——每个 lens 的前 50 个 token 多常包含模型最终输出 token、每个 lens 在模型前 50 个 token 上放了多少概率质量；用 1,250 篇 FineWeb 文档评估，tuned-lens 训练用 23,750 篇 FineWeb 文档。两个指标很可能不适合 J-lens，J-lens 在循环模型上的探索留待未来工作。</li>
+<li><strong>解码结果</strong>：logit-lens 效果不好，只有每遍循环最后几层例外（那正是 coda 块最终被作用的位置）；tuned-lens 与 coda-lens 效果很好。标准 Transformer 中 logit-lens 通常只在中后层有效；循环模型中早期循环的层尽管在前向传播中位置靠前，却可解释得多，全部循环中每块的中间层可解释性较差。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>三个问题</h3>
+<p>研究围绕三问展开：信息如何流经模型；模型组件如何跨层、跨循环协调这种信息流；如何解码整个网络中正在处理的这类信息。定位是理解这类模型的开端，目标是让可解释性见解在不同类型模型之间交叉授粉。</p>
+<h3>Inkling 2 Mini的架构总览</h3>
+<p>24 层、每层注意力子层加 MoE 子层，与普通 Transformer 的两处主要差异是注意力残差与中间层循环。深度方向注意力在 4 个块（每块 6 层输出之和）上读取，没有单一残差流；块 1 跑一次、核心块 2 与块 3 循环三遍、块 4 跑一次解码；跨循环注意力让第二、三遍的每个子层读前一遍的块 2 与块 3。两条通道各有专用注意力模块。</p>
+<h3>理解信息流:把输入成分逐项分解</h3>
+<p>层输入是块输出的 softmax 混合，块输出是层输出之和，跨循环消息再经 κ、γ 混入，于是每层输入可分解为之前各层输出的加权和，贡献份额 s_w 之和为 1。400 篇 FineWeb 文档、13,233 个 token 的平均分解显示：深度方向注意力偏重最近的层（类似滑动窗口），跨循环注意力偏读块 3，块 3 几乎总是读自己前一遍的版本。</p>
+<h3>跨层,跨块,跨循环的协调</h3>
+<p>权重空间：104 个读取器（深度方向 56 个、跨循环 48 个）对 3,538,944 个 MoE 写入向量做 3.68 亿对余弦相似度扫描，绝对值超过 0.30 的 3,490 对高度集中在每块最后一层（第 6、12、18 层）与块 3，解读为打标记协调下游与未来循环的读取。激活空间：坐标 d₂₀₂₇ 的 RMS 归一化平均值 +32.4、占平方范数约 46%，前两遍循环末尾在第 18 层激增、第三遍末尾被清理；gap 逐坐标分解显示它是第 13 层 4 个跨循环读取器的最大或第二大贡献者（17%、19%、11%、6%），前 5 个坐标合计占 30% 至 62%。</p>
+<h3>解码循环:logit-lens,tuned-lens与coda-lens</h3>
+<p>logit-lens、tuned-lens、J-lens、coda-lens 四种变体，用前 50 token 命中与概率质量两个指标在 1,250 篇 FineWeb 文档上评估（tuned-lens 训练用 23,750 篇）。logit-lens 只在每遍循环最后几层有效，tuned-lens 与 coda-lens 效果很好；早期循环层比标准 Transformer 早期层更可解释，每块中间层较差；J-lens 的指标适配问题留待未来。</p>
+<h3>结论</h3>
+<p>早期结果，还有大量科学工作要做，包括 NDIF 的 Looped Lens Challenge。架构演进时内部机制的直觉也能随之演进，可解释性工具已跨 CNN、Transformer 与混合架构泛化，解读 Inkling 2 Mini 有望促进不同类型模型之间见解的交叉授粉。</p>
+<h2>局限</h2>
+<ul>
+<li>早期结果、单模型：结论来自一个小型开放权重模型的初步拆解，原文明确称只是理解这类模型的开端；打标记、清理等机制在其他循环或注意力残差模型上是否成立，未验证。</li>
+<li>权重对齐不等于因果：写入者与读取器的余弦相似度扫描是权重空间的相关性证据，「打标记供后面的层读取」是解读而非干预实验结论；3,490 对高对齐配对中哪些真正被激活使用、消融后信息流如何变化，文中未展开。</li>
+<li>激活观察样本有限：信息流分解与 d₂₀₂₇ 激增观察基于 400 篇 FineWeb 文档、13,233 个 token 的平均；平均动态可能掩盖逐 token、逐领域的差异，离群坐标在其他分布上的行为未报告。</li>
+<li>只深挖了一个坐标：d₂₀₂₇ 是量级最异常者，但前 5 个坐标合计才占 gap 的 30% 至 62%，其余离群坐标的功能（原文称离群激活可能有多种功能）未逐一拆解。</li>
+<li>解码指标有盲区：前 50 token 命中与概率质量两个指标很可能不适合 J-lens，J-lens 在循环模型上的表现未评估；tuned-lens 需要 23,750 篇文档训练，coda-lens 依赖模型自带 coda 块结构，两者的可迁移性不同。</li>
+<li>协调信号的语义未解码：d₂₀₂₇ 与打标记向量传递的是「读哪一块」的路由信号，块内容本身如何编码、跨循环传递了什么语义信息，不在本文分析范围内。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>用架构自带的分解做信息流归因</strong>：注意力残差让层输入成为之前层输出的加权和，贡献份额 s_w 之和为 1，可直接画层到层贡献图；新架构做可解释性时先找这种可分解结构，比事后探针更便宜。</li>
+<li><strong>写入者与读取器全配对扫描</strong>：把全部 MoE 下投影列向量（3.5M）与全部注意力读取器（104）做余弦相似度全配对、取最高 0.001%（阈值 0.30），高对齐配对的层分布直接暴露协调分工；同样的扫描可用于定位任何「谁在给谁打标记」的跨层通信。</li>
+<li><strong>离群坐标先看时机再看功能</strong>：d₂₀₂₇ 占近半平方范数，先定位它何时激增（循环末尾）、何时被清理（最后一遍），再用 gap 逐坐标分解验证读取侧贡献，写入与读取两侧证据闭环。</li>
+<li><strong>gap 分解定位路由决策</strong>：二选一注意力（读块 2 还是块 3）化为 σ(s₃ − s₂)，s₃ − s₂ = (u·δ)/√d 逐坐标分解后，少数坐标贡献大头；凡是 softmax 路由决策，都可这样拆到坐标级找信号载体。</li>
+<li><strong>解码头随架构适配</strong>：标准 logit-lens 在循环层失效时，把模型自带的最后一块当解码头的 coda-lens 与学习仿射变换的 tuned-lens 都能恢复可读性；换架构先适配 lens，再判断内部计算是否可解释。</li>
+<li><strong>早期层可解释性作架构信号</strong>：早期循环层比标准 Transformer 早期层更可解释、每块中间层较差，这种可读性分布本身可用来比较架构变体的内部组织方式。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
