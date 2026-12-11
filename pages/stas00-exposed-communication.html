@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.242 暴露通信实测:各并行模式在B200上让训练步慢多少 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.242 暴露通信实测:各并行模式在B200上让训练步慢多少</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://github.com/stas00/ml-engineering/blob/master/network/exposed-communication.md">https://github.com/stas00/ml-engineering/blob/master/network/exposed-communication.md</a></div>
+<h1>No.242 暴露通信实测:各并行模式在B200上让训练步慢多少</h1>
+<ul>
+<li>原文：Exposed Communication，stas00 的 ml-engineering 手册 network 章节</li>
+<li>原文链接：https://github.com/stas00/ml-engineering/blob/master/network/exposed-communication.md</li>
+<li>收藏日期：2026-12-11</li>
+<li>星级：5</li>
+<li>主题：并行策略（训练）</li>
+<li>标签：并行策略（训练）、暴露通信、FSDP2、DDP、ZeRO、张量并行、序列并行、上下文并行、专家并行、DeepEP、流水线并行、NCCL CTA 策略、B200</li>
+</ul>
+<h2>一句话要点</h2>
+<p>通信与计算重叠不等于通信免费：8 张 B200、32 层 Llama-3.1-8B、每 GPU 8Ki token 下，数据并行各模式让训练步变慢 6.4% 到 16.1%，单节点 ZeRO-2 模式的 FSDP2 最快、ZeRO-2 不开 overlap_comm 垫底，扩到 4 节点后 FSDP2 只暴露新增通信时间的 10% 到 14%、DDP 暴露 41%、ZeRO-2 不开重叠暴露 94%；张量并行前向通信与 Ulysses 序列并行几乎全暴露，环注意力藏得越多算得越慢，专家并行单微批几乎暴露全部通信、拆成 2 个微批降到三分之一到一半、跨 4 节点仍暴露 80%，流水线并行恰好相反，暴露通信至多占单独计算的 1.5%、气泡却占 9% 到 20%；载荷 256MiB 起，NCCL 的 CTA 策略 zero 加对称显存把 all_to_all 从 32 个 SM 挪到拷贝引擎，能把相邻矩阵乘的变慢削掉三分之二以上。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>它给「重叠」算了一本可复用的账：同一训练步拆成单独计算、单独通信、重叠运行三种计时，暴露通信、通信成本、计算变慢三个指标把「藏住了多少」与「步时到底慢多少」分开。通信成本超过 100% 不是笔误，而是各 rank 在集合通信处互相等、且通信与计算抢 SM 与显存带宽的直接证据，这套口径可直接搬到自有集群的并行模式选型。</li>
+<li>数据并行四种实现放在同一模型、同一硬件、同一 token 数下横向对照，且分单节点与 4 节点两档。单节点排名与跨节点排名不同：DDP 单节点排第二，跨节点落到 3 行 FSDP2 之后。只看单节点或只看集合通信带宽选模式，会在扩规模时选错。</li>
+<li>每种模式都追到机制层而非只报数字：DDP 的桶装不下大权重、FSDP2 前向暴露里约 40% 是参数拷贝、ZeRO-2 优化器步后 all-gather 无计算可重叠、ZeRO-3 的 all-gather 排在 reduce-scatter 后面、张量并行前向 all-reduce 在关键路径上、流水线并行的账主要在气泡。数字背后是可检查的调度结构。</li>
+<li>梯度累积一节把「每步通信一次」与「每微批通信」两类模式的收益曲线分开：gas=8 时前者计算变慢降到约十分之一，后者几乎不变。这是选微批数与并行模式时最容易漏算的一项，原文给了单节点与 4 节点两张完整表。</li>
+<li>CTA 策略一节是少见的「用集体通信速度换计算」实测：集合通信单独 busbw、与矩阵乘并排时的变慢、与显存受限拷贝并排时的变慢、整训练步四层证据齐全，且明确指出整步收益常来自对称显存而非 SM 拆分，避免把微基准结论直接套到训练步。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>测量口径：暴露通信可以比单独通信还长</strong>：基准 comm-compute-overlap-bench 把一个训练步的集合通信放在独立 CUDA 流上与一叠 Transformer 层计算并排，按单独计算、单独通信、重叠运行三种方式计时整步及前向、反向、优化器步之后各阶段。暴露通信是重叠步比单独计算多出的时间，含没重叠的部分与两者互相拖慢的部分；通信成本是暴露通信占单独通信的百分比，超过 100% 表示各 rank 还在互相等；计算变慢是暴露通信占单独计算的百分比。全部数字在 1 个 8 卡 B200 节点内经 NVLink 测得，跨 4 节点经 NVLink 加 EFA，模型为 32 层 Llama-3.1-8B、每 GPU 8Ki token，除非另有说明。</li>
+<li><strong>数据并行单节点：FSDP2 的 ZeRO-2 模式最快，ZeRO-2 不开重叠垫底</strong>：每 GPU 8Ki token、单独计算约 389ms、框架默认值下，fsdp（ZeRO-2 模式，即 reshard_after_forward=0）计算变慢 6.4%、暴露 25.02ms、通信成本 53%；ddp 7.0%、27.42ms、51%；默认 fsdp 8.8%、34.17ms、51%；fsdp 加 separate_rs_group=1 为 9.5%；ds-zero2 开 overlap_comm=1 为 10.4%；ds-zero3 为 10.6%；ds-zero2 不开 overlap_comm 为 16.1%、暴露 62.53ms、通信成本 108%。每 GPU 16Ki token 时单独计算约 897ms、集合通信耗时不变，变慢降到 2.5% 到 6.9%，排序大体相同。</li>
+<li><strong>数据并行跨 4 节点：FSDP2 全面反超 DDP</strong>：4 个 8 卡 B200 节点共 32 张 GPU、每节点 8 张 400Gbps EFA 网卡、每 GPU 8Ki token 下，fsdp（ZeRO-2 模式）变慢 8.4%、暴露 32.75ms；separate_rs_group=1 的 fsdp 11.5%、默认 fsdp 12.3%、ddp 16.1% 暴露 62.80ms、ds-zero3 17.1%、ds-zero2 开 overlap_comm 18.7%、不开 30.4% 暴露 118.68ms。单独通信是单节点的 2.0 到 2.6 倍，各模式暴露新增时间的比例为 FSDP2 各行 10% 到 14%、ZeRO-3 28%、DDP 41%、ZeRO-2 开 overlap_comm 时 55%、关时 94%。16Ki token 时 ddp 跌到第六，比单节点多暴露 50.9ms，FSDP2 各行只多 5.5ms 到 9.4ms。</li>
+<li><strong>DDP 输在桶装不下权重</strong>：DDP 的桶不拆分梯度，默认 bucket_cap_mb 为 25MiB，而 Llama-3.1-8B 较大的权重在 bf16 下占 32MiB 到 112MiB，多数权重独占一个 all-reduce，每层 5 个、每步 160 个。跨 4 节点时 all-reduce 在反向中运行的时间是单独通信时的两倍，160 个里约 27 个在反向计算结束时还在运行或排队，训练步为它们等约 30ms，单节点时不到 3ms。把 NCCL_MAX_CTAS 设为 8 而非 NCCL 选的 24，单独通信耗时翻倍，8Ki token 时步时约长 10ms、16Ki 时只短 0.7ms 到 2.3ms，限制 CTA 不是通用解。</li>
+<li><strong>FSDP2 的暴露里有四成不是通信</strong>：ZeRO-2 模式把 gather 后的参数从前向保留到反向，32 层模型占 13GiB，反向只 reduce-scatter，所以单节点与跨节点都最省。fsdp 前向暴露的时间里约 40% 不是通信：FSDP2 在计算流上把每层 gather 后的参数从 all-gather 缓冲区拷贝出来，nsys 轨迹里每层 0.14ms，拷贝与 token 数无关。separate_rs_group=1 去掉 all-gather 等 reduce-scatter 的排队，单节点却更差（暴露 37.18ms 对 34.17ms，两个集合通信各占 32 个 SM 拖慢矩阵乘），跨 4 节点反而更快（44.91ms 对 48.36ms）。FSDP2 还把各 rank 拉得更齐，阶段之和超出整步的幅度单节点 1.3ms 到 1.7ms，小于 ddp 与 DeepSpeed 的 3.5ms 到 4.0ms。</li>
+<li><strong>ZeRO-2 必须开 overlap_comm，且优化器步后那步 all-gather 藏不住</strong>：overlap_comm 取默认值 0 时反向逐个等 all-reduce，单节点变慢 16.1%、4 节点 30.4%；取 1 后降到 10.4% 与 18.7%。即使开重叠，优化器步之后 all-gather 更新后参数与计算毫无重叠，约占 ZeRO-2 单节点暴露量的一半、4 节点时的三分之二，且通信成本超过 100%（单节点 119%、4 节点 130%），nsys 轨迹里 8 张 GPU 启动时刻相差在 0.02ms 以内、旁边也没有计算，原因轨迹看不出。reduce_bucket_size 只有远低于默认值才更贵：25MiB 桶发出 192 次调用，单节点变慢 13.3%、4 节点 31.4%；从默认值 5e8 的四分之一到两倍，变慢变化单节点在 0.3 个百分点以内、4 节点在 1.6 个百分点以内。</li>
+<li><strong>ZeRO-3 输在预取太浅与共用通信器</strong>：ZeRO-3 暴露比默认 fsdp 多，单节点 41.18ms 对 34.17ms、4 节点 66.89ms 对 48.36ms，单独通信却差不多。反向中 all-gather 与梯度 reduce-scatter 共用通信器，下一层需要的 all-gather 可能排在 reduce-scatter 后面；默认 stage3_prefetch_bucket_size 为 5e7 个元素，小于模型最大的一个权重，只预取约一个权重，4 节点轨迹里计算等待 all-gather 的时间约一半花在排队的那些上。把 reduce-scatter 挪到独立通信器（DeepSpeed 不提供该选项，基准打了补丁）后，4 节点暴露降到 43.28ms 到 45.37ms、变慢 11.1% 到 11.6%，压到 fsdp 以下；更大的预取桶只削掉约 7ms，更小的 reduce 桶反而更差，变慢升到 23.2% 到 27.4%。</li>
+<li><strong>梯度累积只救每步通信一次的模式</strong>：gas=8、每微批每 GPU 8Ki token 时，ddp、ds-zero1 与两个累积设置都关的 fsdp（ZeRO-2 模式）暴露量与 gas=1 差不多，单独计算变成 8.3 倍后计算变慢降到约十分之一：单节点分别为 0.9%、1.1%、0.6%，4 节点为 1.8%、2.1%、0.9%。每微批都通信的默认 fsdp 与 ds-zero3 变慢几乎不变，单节点 8.6% 与 10.5%、4 节点 11.8% 与 16.4%。ds-zero2 与非 ZeRO-2 模式但关累积设置的 fsdp 落在中间。梯度累积逆转了 ds-zero1、ds-zero2 与默认 fsdp 的对比；ZeRO-2 模式加双关的 FSDP2 两种情况都最少，代价是梯度未分片累积、参数全程保持 gather 状态的显存。</li>
+<li><strong>张量并行前向通信全暴露，序列并行不省步时</strong>：tp=8、每组 32Ki token 时计算变慢 22.6%、通信成本 75%，16Ki 时 29.5%、8Ki 时 50.9%。前向每个 all-reduce 对紧挨其前的矩阵乘输出求和、下一个矩阵乘需要这个和，一点无法重叠；反向输入梯度 all-reduce 与权重梯度计算重叠，依赖 CUDA_DEVICE_MAX_CONNECTIONS=1 让集合通信先启动，设为 1 时约暴露三分之二反向通信，设为 8 时几乎全部暴露。sp-megatron 单独计算比 tp 短 8% 到 11%（逐元素运算只跑八分之一 token），但通信更多，步时与 tp 相差在 1.1ms 以内，8Ki token 时变慢达 70.4%。tp 与 sp-megatron 切分注意力头，8 个 KV 头最多切到 8 张 GPU，组留在节点内。</li>
+<li><strong>Ulysses 一点藏不住，环注意力藏得越多算得越慢</strong>：sp-ulysses 每个 all-to-all 需要其前计算的输出、其后计算需要它的输出，通信成本 95% 到 115%，但绝对量小，序列 64Ki 时变慢只有 3.2%、暴露 24.34ms。cp-rsa 序列越长重叠越多（序列翻倍使每环步注意力计算变四倍、发送的键值只翻倍），64Ki 序列通信成本降到 15%、变慢 4.8%，但步时比 sp-ulysses 长 15% 到 41%：环注意力把每层注意力算成 8 个小块，跑出 781 到 878 TFLOPS，Ulysses 单次注意力调用约 1000 TFLOPS。单节点每个测过的序列长度都是 Ulysses 更快。cp-rsa 切分序列可跨节点，cp=32、每 GPU 2Ki token、64Ki 序列时通信成本 60%、变慢 100.0%、暴露 325.32ms；每 GPU 8Ki token 时显存不足。</li>
+<li><strong>专家并行单微批全暴露，双微批救一半，跨节点救不动</strong>：NCCL all_to_all 下，Qwen3-30B-A3B 单节点 ep=8、每 GPU 8Ki token 时 1 个微批变慢 28.7%、通信成本 94%，拆 2 个微批降到 11.5%、36%；Mixtral-8x7B 专家计算更重，本来暴露就少，2 微批步时减少不到 1%。2 微批使每个矩阵乘算一半 token、单独计算至多长 7.5%，Qwen3 步时却少 8.5% 到 10.7%。跨 4 节点 ep=32 时 all-to-all 单独耗时约是单节点的 10 倍、是单独计算的 3.2 到 3.5 倍，每 GPU 有 42GB/s 到 44GB/s 离开本节点，接近 400Gbps 网卡的 50GB/s，即使 2 个微批仍暴露 79% 到 80%，变慢 254.8% 到 270.9%，步时是单节点的 3.2 到 3.3 倍。</li>
+<li><strong>优化过的专家并行库从四处下手，本文只测了 DeepEP 单节点</strong>：基础 alltoall 分发器是 CPU 启动的 NCCL all_to_all、占计算用不了的 SM、每个 top_k 副本分别发送、同 GPU 两专家发两次、跨节点按专家而非按节点发送。DeepEP、Hybrid-EP、NCCL EP、UCCL-EP、TensorRT-LLM 单边 NVLink all-to-all、Mixture-of-Kittens、COMET 分别以发送字节更少、GPU 启动传输、给计算留更多 SM、通信融进专家计算减少暴露。调度上 DualPipe 与 Megatron-Core 的 --overlap-moe-expert-parallel-comm 让一个微批的 all-to-all 在另一个微批计算期间运行，共享专家也可在 all-to-all 期间计算。</li>
+<li><strong>DeepEP 单节点步时快 8% 到 13%，收益主要来自少做拷贝排序</strong>：Qwen3-30B-A3B 单节点、每 GPU 8Ki token、2 微批时 DeepEP 步时 193.75ms 对 all_to_all 的 211.76ms，1 微批 207.64ms 对 236.36ms。没有 all_to_all 分发器的拷贝、排序与求和，单独计算短 12% 到 14%；dispatch 与 combine 单独耗时仍少 8% 到 9%。但 2 微批时 DeepEP 暴露通信反而更多，8Ki token 时 28.60ms 对 21.55ms、4Ki 时 17.14ms 对 12.42ms，原因运行看不出，SM 数不是成因（16 或 64 个 SM 代替 32 个，步时约 194ms 与 195ms）。DeepEP 跨节点把每个 token 经网络向其专家的每个节点只发一次，正是 ep=32 暴露 80% 之处，本文未测。</li>
+<li><strong>流水线并行输在气泡不在通信</strong>：pp=8 单节点、发送接收重叠时暴露通信占单独计算 0.8% 到 1.5%，气泡占 8.9% 到 20.1%，气泡代价是暴露通信的 6 到 26 倍。2 个虚拟阶段 16 个微批气泡约 19% 到 20%，4 个虚拟阶段或 32 个微批各使其减半到 8.9%，与公式 (pp - 1) / (micro_batches × virtual_stages) 接近；4 个虚拟阶段发送两倍激活、暴露从 3.27ms 增到 5.44ms，步时仍少 7.4%。overlap_p2p_comm=0 批量发送接收时暴露是重叠时的 5 到 5.4 倍，步时多 3.3% 到 3.5%。跨 2 节点 pp=8 重叠暴露 2.6% 到 3.2%、批量最高 5.9%，pp=2 重叠只暴露 0.3%，气泡与单节点相同，跨节点只付出暴露通信的代价。</li>
+<li><strong>CTA 策略 zero 把 all_to_all 挪到拷贝引擎，大载荷才划算</strong>：NCCL 的 CTA 策略设定集合通信从相邻计算拿走多少 SM，default 速度最佳，efficiency 用最少数目保 decent 速度，zero 对 all_gather 与 all_to_all 一个都不拿、给定对称显存时跑在拷贝引擎上。拷贝引擎启动约 70µs，SM 上 12µs 到 17µs，所以 256MiB 以内 zero 损失 busbw：all_to_all 单独 busbw 在 1MiB 时 13.11GBps 对 default 的 38.85GBps，16MiB 时 150.19 对 327.04，256MiB 时 517.33 对 583.22；512MiB 起反超，612.96 对 588.99，16GiB 时 748.82 对 659.13。只加 --sym-mem 时 NCCL 从 320MiB 起把 all_gather 挪到拷贝引擎，all_to_all 不给 zero 就留在 32 个 SM 上。efficiency 在该节点与 default 无差别，SM 数不变。</li>
+<li><strong>zero 削掉矩阵乘变慢的三分之二以上，但削不到零</strong>：contention 模式下 bf16 8192×8192×8192 矩阵乘与 all_to_all 并排，载荷 256MiB 时变慢从 default 的 10.3% 降到 zero 的 2.1%，512MiB 时 13.6% 到 4.6%，1GiB 时 17.8% 到 5.3%，4GiB 时 20.1% 到 7.4%。512MiB 起矩阵乘在拷贝引擎上的任一集合通信旁仍长 4.4% 到 7.7%，集合通信越大越长，原因看不出。显存受限的逐元素拷贝旁 zero 帮助更小，因为拷贝引擎与拷贝需要同样的显存带宽，4GiB all_to_all 旁拷贝变慢 20.5% 对 default 的 21.7%。单个集合通信与 20ms 矩阵乘并排时，128MiB 以内每种策略下矩阵乘耗时都与单独运行相同。</li>
+<li><strong>整步实测里真正起作用的常是 --sym-mem 本身</strong>：32 层 Llama-3.1-8B 加激活检查点、每 GPU 32Ki 与 64Ki token 时，带 --sym-mem 没有策略暴露超过一步的 1.0%，各策略相差 2ms 到 15ms、至多一步的 0.4%，约等于 ds-zero3 同一策略各次运行间的变化（最高 16ms）。改变 ds-zero3 的是 --sym-mem 本身，32Ki token 时暴露从 61.42ms 到 14.82ms，64Ki 时从 209.39ms 到 31.70ms；fsdp 只在 64Ki token 时从 --sym-mem 获益，37.07ms 到 25.84ms。微基准的 CTA 收益不能直接套整步，要测步本身，且以上均未跨节点测量。</li>
+<li><strong>固定 CTA 上限一刀切，最佳拆分随负载变化</strong>：无论通信器拿到什么上限与策略，NCCL 都应用于整个运行的每个集合通信，按大小与拓扑在上限内选 CTA，不知道旁边跑什么计算；同样的 8 CTA 上限让 DDP 的步在每 GPU 8Ki token 时更慢、16Ki 时更快。已有的自适应方案包括 COMET 按输入形状选预编译核函数（H100 共 132 个 SM，最佳通信 CTA 数随序列 4Ki 到 16Ki、TP=8 时从 18 升到 26，TP=4 加 EP=2 时为 46）、ParallelKittens 为每种输入大小搜索最佳拆分、mKernel 在核函数运行期间按两侧进展重新平衡。在自适应方案落地前，为作业的每种形状测几个 CTA 上限，按整步或每 token 延迟判断，而不是只看集合通信本身。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>1. 测量方法：单独计算、单独通信、重叠运行</h3>
+<ul>
+<li>工具是 comm-compute-overlap-bench，集合通信放在独立 CUDA 流上与一叠 Transformer 层计算并排，整步与前向、反向、优化器步之后各阶段按三种方式计时。</li>
+<li>三个指标分工明确：暴露通信是重叠步比单独计算多出的时间，通信成本是它占单独通信的比例（0% 全重叠、100% 一点没重叠、超过 100% 说明各 rank 互相等），计算变慢是它占单独计算的比例。通信与计算同时跑会抢 SM 与显存带宽，所以暴露通信可以比单独通信还长。</li>
+<li>基准条件固定：1 个 8 卡 B200 节点内 NVLink，跨 4 节点 NVLink 加每节点 8 张 400Gbps EFA，32 层 Llama-3.1-8B，每 GPU 8Ki token，除非另有说明；特定集群与场景应在自有环境重新测量。阶段按最慢 rank 计时、各阶段最慢的不是同一个 rank，所以阶段之和略大于整步，超出幅度本身就是 rank 对齐程度的信号。</li>
+</ul>
+<h3>2. 数据并行模式</h3>
+<ul>
+<li>四种模式的通信结构不同：ddp 只在反向按桶 all-reduce 梯度；fsdp 每层前向 all-gather 参数、反向再 gather 一次并逐层 reduce-scatter 梯度，ZeRO-2 模式保留 gather 参数省掉反向 gather；ds-zero2 反向分桶 all-reduce、优化器步之后一次 all-gather 更新后参数；ds-zero3 每个线性层按需 all-gather 并预取、反向分桶 reduce-scatter。</li>
+<li>单节点 8Ki token 排名：fsdp（ZeRO-2 模式）6.4%、ddp 7.0%、fsdp 8.8%、separate_rs_group 的 fsdp 9.5%、ds-zero2 开 overlap_comm 10.4%、ds-zero3 10.6%、ds-zero2 不开 16.1%。16Ki token 时单独计算翻倍、通信不变，变慢整体降到 2.5% 到 6.9%，fsdp、ddp、开 overlap_comm 的 ds-zero2、separate_rs_group 的 fsdp 彼此相差在 0.5 个百分点以内。</li>
+<li>跨 4 节点排名翻转：FSDP2 三行 8.4% 到 12.3% 全面领先，ddp 16.1%、ds-zero3 17.1%、ds-zero2 开 overlap_comm 18.7%、不开 30.4%。暴露新增通信的比例 FSDP2 只有 10% 到 14%，DDP 41%，ZeRO-2 不开重叠 94%。</li>
+<li>逐模式成因：DDP 的 25MiB 桶装不下 32MiB 到 112MiB 的权重，每步 160 个 all-reduce 跨节点在反向里装不下，约 27 个排队等约 30ms。FSDP2 前向暴露约 40% 是每层 0.14ms 的参数拷贝；separate_rs_group 单节点更差、跨节点更好。ZeRO-2 优化器步后 all-gather 无重叠且成本超过 100%，占暴露量一半到三分之二；桶大小在默认值四分之一到两倍内不敏感。ZeRO-3 预取桶小于最大权重、all-gather 排在 reduce-scatter 后，独立通信器可把暴露压到 fsdp 以下，更小 reduce 桶反而更差。</li>
+<li>梯度累积按「每步通信一次还是每微批通信」分化：gas=8 时 ddp、ds-zero1、双关的 fsdp（ZeRO-2 模式）变慢降到 0.6% 到 2.1%，默认 fsdp 与 ds-zero3 仍在 8.6% 到 16.4%。累积逆转 ds-zero1、ds-zero2 与默认 fsdp 的对比，代价是显存。</li>
+</ul>
+<h3>3. 其他并行模式</h3>
+<ul>
+<li>张量并行：tp=8 变慢 22.6%（32Ki token）到 50.9%（8Ki），前向 all-reduce 全暴露，反向靠 CUDA_DEVICE_MAX_CONNECTIONS=1 约暴露三分之二。sp-megatron 单独计算短 8% 到 11% 但通信更多，步时与 tp 差在 1.1ms 以内。组受 KV 头数限制留在节点内。</li>
+<li>序列与上下文并行：sp-ulysses 通信成本 95% 到 115% 一点藏不住，但 64Ki 序列变慢只有 3.2%；cp-rsa 通信成本随序列降到 15%，步时却长 15% 到 41%，环注意力 781 到 878 TFLOPS 对 Ulysses 约 1000 TFLOPS。cp 可跨节点，cp=32 时通信成本 60%、变慢 100.0%。</li>
+<li>专家并行：单微批通信成本 93% 到 113%，2 微批降到 35% 到 53%；跨 4 节点 ep=32 即使 2 微批仍暴露 79% 到 80%，每 GPU 42GB/s 到 44GB/s 离节点，逼近 50GB/s 网卡上限。优化库以少发字节、GPU 启动、少占 SM、通信融进专家计算四处下手；DeepEP 单节点步时快 8% 到 13%，主要来自省掉拷贝排序，2 微批暴露反而更多，跨节点未测。</li>
+<li>流水线并行：重叠发送接收时暴露占单独计算 0.8% 到 1.5%（单节点）、跨 2 节点 pp=8 为 2.6% 到 3.2%，气泡占 9% 到 20% 且跨节点不变。overlap_p2p_comm=0 批量等待使暴露变成 5 到 6 倍。虚拟阶段与微批数各翻倍可把气泡减半，公式 (pp - 1) / (micro_batches × virtual_stages) 可估。</li>
+</ul>
+<h3>4. 用集体通信速度换计算：CTA 策略</h3>
+<ul>
+<li>策略语义：default 让集合通信速度最佳，efficiency 用最少 SM 保 decent 速度，zero 对 all_gather 与 all_to_all 不占 SM、给定对称显存时跑拷贝引擎。efficiency 在该节点与 default 无差别。</li>
+<li>集合通信单独看，zero 小载荷输在拷贝引擎约 70µs 启动（SM 上 12µs 到 17µs），256MiB 以内 busbw 损失明显，512MiB 起 all_to_all 反超，16GiB 时 748.82GBps 对 659.13GBps。只加 --sym-mem 时 all_gather 从 320MiB 起自动挪到拷贝引擎。</li>
+<li>与计算并排看，zero 把 all_to_all 旁矩阵乘变慢在 256MiB 起削掉三分之二以上（10.3% 到 2.1%、20.1% 到 7.4%），但拷贝引擎旁仍有 4.4% 到 7.7% 变慢；显存受限拷贝旁帮助更小。集合通信为让 SM 付出的 busbw 代价集中在 256MiB 以内与 1GiB 起的 all_to_all。</li>
+<li>整步看，策略间差异至多一步的 0.4%，约等于运行间变化；真正改变 ds-zero3 的是 --sym-mem 本身（209.39ms 到 31.70ms，64Ki token）。结论是载荷 256MiB 起、集合通信长时间与计算受限核函数并排时试 zero 加 --sym-mem，但必须测步本身，且未跨节点验证。</li>
+<li>固定上限对所有集合通信一刀切，最佳 SM 拆分随负载变化；COMET、ParallelKittens、mKernel 已在融合核函数里自适应拆分。在此之前，按形状测几个 CTA 上限、以整步或每 token 延迟判断。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>结论绑定单一硬件与软件组合：8 卡 B200 节点、NVLink 加每节点 8 张 400Gbps EFA、torch=2.14.0+cu130、nccl=2.30.7（DeepEP 一节为 NCCL 2.32.6 与 DeepEP 2.5.0）。换 GPU 代际、网卡、拓扑或 NCCL 版本，暴露比例与排名都可能变，原文也明确要求在自有环境重新测量。</li>
+<li>模型与形状覆盖有限：数据并行、张量、序列、流水线都以 32 层 Llama-3.1-8B 为主，专家并行用 Mixtral-8x7B 与 Qwen3-30B-A3B，token 数集中在每 GPU 2Ki 到 32Ki。更大模型、不同层宽与专家粒度下，桶装不下权重、预取深度、气泡公式等机制仍在，但具体百分比不能直接外推。</li>
+<li>基准构造与真实训练有差距：集合通信与一叠 Transformer 层并排计时，基准把该步每个集合通信的输出都留在显存里供单独计算使用，导致 Mixtral-8x7B 在 16Ki token 时放不下、cp=32 每 GPU 8Ki token 显存不足；真实训练的激活检查点、优化器状态与碎片会改变可达形状。整步 CTA 一节用了激活检查点，与前面各节口径不同，跨节比较需注意。</li>
+<li>若干关键现象只有数字没有解释：ZeRO-2 优化器步后 all-gather 在无等待、无并行计算时通信成本仍超过 100%；DeepEP 2 微批暴露通信比 all_to_all 多；contention 模式小载荷变慢有 0.6% 到 8.0% 的运行间范围；拷贝引擎旁矩阵乘仍长 4.4% 到 7.7%。这些未解项意味着对应优化建议的置信度低于有 nsys 轨迹支撑的结论。</li>
+<li>专家并行跨节点只测了基础 all_to_all：DeepEP、Hybrid-EP 等库的节点间节省（每 token 每节点只发一次、FP8 dispatch、GPU 启动 RDMA）正是 ep=32 暴露 80% 的对症处，本文未测，跨节点专家并行的实际可选方案比表格呈现的更好。各库 14%、2.1 倍、2.37 倍、1.96 倍等数字为各作者自报，未在同一基准下对照。</li>
+<li>CTA 策略未跨节点测量：zero 加 --sym-mem 的收益全部来自节点内 NVLink 场景，跨节点集合通信走网卡时 SM 占用与拷贝引擎路径都不同，不能假设同样成立。整步一节多数行只有 1 次运行，策略间 2ms 到 15ms 的差异与运行间变化同量级，排序不可靠。</li>
+<li>排名对设置敏感而非模式固有：separate_rs_group、overlap_comm、reshard_after_forward、reduce_bucket_size、stage3_prefetch_bucket_size、CUDA_DEVICE_MAX_CONNECTIONS、overlap_p2p_comm 任一开关都能移动数个百分点，ZeRO-3 独立通信器甚至需要给 DeepSpeed 打补丁。把表格排名读成框架优劣会误判，应读成「默认设置加关键开关」的组合结果。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>用三计时口径给自有集群算暴露账：单独计算、单独通信、重叠运行各测一遍，暴露通信、通信成本、计算变慢三个指标一起报。通信成本超过 100% 时先查 rank 等待与 SM、显存带宽争抢，不要只盯集合通信带宽。</li>
+<li>数据并行选型分单节点与跨节点两档测：单节点 DDP 与 FSDP2 接近，跨节点 FSDP2 只暴露新增通信的 10% 到 14%、DDP 暴露 41%。显存够时 FSDP2 的 ZeRO-2 模式（reshard_after_forward=0，32 层 8B 占 13GiB）两种规模都最省。</li>
+<li>逐个开关检查而非只换框架：ZeRO-2 开 overlap_comm 可把变慢从 16.1% 降到 10.4%（单节点）；FSDP2 的 separate_rs_group 单节点关、跨节点开；张量并行确认 CUDA_DEVICE_MAX_CONNECTIONS=1；流水线并行确认 overlap_p2p_comm=1。每个开关都用步时验证，不凭直觉。</li>
+<li>桶与预取按权重大小对齐：DDP 默认 25MiB 桶装不下 32MiB 到 112MiB 的权重导致每步 160 个 all-reduce；ZeRO-3 预取桶小于最大权重等于只预取一个权重。调 bucket_cap_mb、reduce_bucket_size、stage3_prefetch_bucket_size 前先看最大权重与调用数，桶在默认值四分之一到两倍内通常不敏感，远低于默认值才显著变贵。</li>
+<li>梯度累积先分清通信频率：每步通信一次的模式（DDP、ZeRO-1、双关的 FSDP2 ZeRO-2 模式）gas=8 时变慢降到约十分之一，每微批通信的默认 FSDP2 与 ZeRO-3 几乎不变。计划用大累积步数时，模式选择应按 gas 后的表而非 gas=1 的表。</li>
+<li>张量与序列并行的通信基本藏不住，按关键路径预算：TP 前向 all-reduce 全暴露、Ulysses all-to-all 全暴露，优化方向是减少通信量或换拓扑而非指望重叠。环注意力暴露少但注意力 TFLOPS 低 12% 到 22%，选型看步时不看暴露比例。</li>
+<li>专家并行先拆微批再换库：2 个微批把暴露从约 94% 降到约 36%（Qwen3 单节点），是成本最低的一步；跨节点时基础 all_to_all 按专家发送会把网卡打满（42GB/s 到 44GB/s 对 50GB/s 上限），应换 DeepEP、Hybrid-EP 等按节点聚合、GPU 启动传输的 dispatch 与 combine，并实测跨节点而非只看单节点步时。</li>
+<li>流水线并行先算气泡再算通信：气泡可用 (pp - 1) / (micro_batches × virtual_stages) 估，虚拟阶段与微批数翻倍各减半；暴露通信重叠时只有单独计算的 1.5% 以内。跨节点只增加暴露通信，气泡不变，布局时优先保证发送接收重叠。</li>
+<li>CTA 策略按载荷与整步双重验证：载荷 256MiB 起、all_to_all 长时间与矩阵乘并排时试 --cta-policy zero 加 --sym-mem，可削掉三分之二以上矩阵乘变慢；小载荷集合通信 busbw 损失大。整步收益可能来自 --sym-mem 本身，策略间差异若在运行间变化量级内不要据此选型。</li>
+<li>固定 SM 拆分是过渡方案：最佳通信与计算拆分随形状变化，同一 CTA 上限在不同 token 数下结论相反。短期按作业形状测几个上限、以整步或每 token 延迟判断；长期关注 COMET、ParallelKittens、mKernel 这类自适应拆分的融合核函数。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
