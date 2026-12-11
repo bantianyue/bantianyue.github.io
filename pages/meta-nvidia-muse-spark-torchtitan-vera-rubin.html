@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.231 Meta与NVIDIA用TorchTitan在Vera Rubin NVL72上把Muse Spark Open预训练加速4倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.231 Meta与NVIDIA用TorchTitan在Vera Rubin NVL72上把Muse Spark Open预训练加速4倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://pytorch.org/blog/meta-and-nvidia-accelerate-a-muse-spark-open-pretraining-workload-4x-on-vera-rubin-nvl72-with-torchtitan/">https://pytorch.org/blog/meta-and-nvidia-accelerate-a-muse-spark-open-pretraining-workload-4x-on-vera-rubin-nvl72-with-torchtitan/</a></div>
+<h1>No.231 Meta与NVIDIA用TorchTitan在Vera Rubin NVL72上把Muse Spark Open预训练加速4倍</h1>
+<ul>
+<li>原文：Meta and NVIDIA Accelerate a Muse Spark Open Pretraining Workload 4x on Vera Rubin NVL72 with TorchTitan，Meta PyTorch 团队与 NVIDIA，PyTorch 官方博客</li>
+<li>原文链接：https://pytorch.org/blog/meta-and-nvidia-accelerate-a-muse-spark-open-pretraining-workload-4x-on-vera-rubin-nvl72-with-torchtitan/</li>
+<li>收藏日期：2026-12-11</li>
+<li>星级：4</li>
+<li>主题：并行策略（训练）</li>
+<li>标签：并行策略（训练）、torchtitan、Muse Spark Open、Vera Rubin NVL72、GB300、Dist-MoE、MXFP8、FSDP2、专家并行、上下文并行、激活卸载、优化器状态卸载、FlashAttention 4</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Meta 与 NVIDIA 在早期 Vera Rubin NVL72 系统上，用开源 TorchTitan 跑按 Muse Spark Open 预训练建模的 816B 参数 MoE 负载：单机柜 64 卡、32K 序列、每步约 210 万 token 下，为该负载协同优化 TorchTitan 先让 GB300 NVL72 吞吐翻倍，Vera Rubin 上的进一步优化再翻倍，MXFP8 每 GPU 从 827 TFLOP/s、2,525 token/s 升到 3,194 TFLOP/s、9,754 token/s，约为初始基线的 3.9 倍，BF16 约 2.9 倍，合称最高约 4 倍。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>这是预训练侧的 Vera Rubin 实测，与 Rubin 推理侧的机柜级服务配方互补：MoE 预训练同时吃低精度计算与专家 token 的全互联搬运，NVL72 的价值要看专家并行、通信计算融合与状态卸载能否一起吃满。</li>
+<li>4 倍被拆成可归因的两段：软件协同优化在旧硬件 GB300 上先拿 2.0 倍，新硬件再拿约 2 倍。把软件收益与硬件收益分开报，避免把全部倍数记到新芯片头上。</li>
+<li>配方可复现性强：816B 模型的 BF16 与 MXFP8 两份基准配方将进入 TorchTitan 上游，软件依赖版本、启动命令与路由口径都写明，开发者能看到结果如何取得并在此基础上继续构建。</li>
+<li>Dist-MoE 微基准把机柜优势拆到计算、NVLink 与 HBM 三个维度：训练与推理两种设置、三种精度下 Vera Rubin 相对 GB300 加速 1.43 倍至 1.83 倍，可用来判断 MoE kernel 的瓶颈落在哪一维。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>结果口径</strong>：单台 NVL72 机柜、64 卡、32K 序列长度、每步约 210 万 token，稳态吞吐在短基准运行中测量，以 NVIDIA GB300 NVL72 为基线。MXFP8 每 GPU 吞吐最高达初始基线的约 3.9 倍，BF16 约 2.9 倍，标题的 4 倍是 MXFP8 口径的约数。结果在 Meta 正在部署的早期 Vera Rubin NVL72 系统上测得。</li>
+<li><strong>加速拆分：软件先翻倍，硬件再翻倍</strong>：从 GB300 NVL72 上的初始 MXFP8 基线出发，为 Muse Spark Open 协同优化 TorchTitan，先让 GB300 上的吞吐翻倍；Vera Rubin NVL72 上的进一步优化再带来 2 倍，合计约 4 倍。两代 NVL72 都为 MoE 而设计，把快速低精度计算与高带宽 NVLink 互联配在一起：专家计算要快，token 在分布于各 GPU 的专家之间移动也要快。</li>
+<li><strong>MXFP8 三档数字</strong>：GB300 初始基线每 GPU 827 TFLOP/s、2,525 token/s；协同优化后 GB300 升至 1,691 TFLOP/s、5,166 token/s，约为基线的 2.0 倍；Vera Rubin 进一步升至 3,194 TFLOP/s、9,754 token/s，约为基线的 3.9 倍。</li>
+<li><strong>BF16 三档数字</strong>：GB300 初始基线每 GPU 735 TFLOP/s、2,246 token/s；协同优化后升至 1,267 TFLOP/s、3,869 token/s，为 1.7 倍；Vera Rubin 升至 2,076 TFLOP/s、6,450 token/s，为 2.9 倍。BF16 的软件段收益（1.7 倍）低于 MXFP8 的软件段（2.0 倍）。</li>
+<li><strong>NVLink 6 让专家分发离开关键路径</strong>：单个 NVLink 域内连接 72 张 Rubin GPU 与 36 颗 Vera CPU，每 GPU 3.6 TB/s、每机柜 260 TB/s。对 MoE 模型，这种全互联带宽让专家分发不落在关键路径上。</li>
+<li><strong>NVLink-C2C 让 CPU 卸载成为可用手段</strong>：每颗 Vera CPU 与其 GPU 之间的高带宽链路吞吐高于 GB300，卸载到 CPU 内存的训练状态移动更快，这部分传输时间在每一步中显现得更少。激活卸载与优化器状态卸载都建立在这条链路上。</li>
+<li><strong>可组合并行</strong>：FSDP2 分片、把长序列拆到各 GPU 的上下文并行、跨全部 64 卡的专家并行，组合在同一份配方中。专家并行铺满整个机柜的 64 卡，与 NVLink 6 的单域全互联对应。</li>
+<li><strong>Dist-MoE：无丢弃融合通信与计算</strong>：无丢弃 MoE 实现，提供以光速为目标的融合通信与计算 kernel，用 CuTe DSL 为 NVIDIA SM100 及更新的 GPU 编写，使用 TMA、Tensor Core MMA、warp 组特化、经 NVLink 的对称 GPU 内存、MXFP8/NVFP4 混合精度执行、CUDA Graphs 与动态打包的激活缓冲，高效处理动态路由的 token 而不丢弃 token。</li>
+<li><strong>激活卸载换显存、省重算</strong>：把激活卸载到 CPU 内存释放 GPU 显存，并减少反向传播中重算激活的需要；NVLink-C2C 的高带宽让卸载快到足以提升整体训练吞吐，而不是只省显存不提速。</li>
+<li><strong>优化器状态卸载让 816B 装进单机柜</strong>：经 NVLink-C2C 把优化器状态移到 CPU 内存，816B 参数模型因此装进单台机柜。配合 FSDP2 分片与激活卸载，显存账由分片、卸载与重算三者共同平衡。</li>
+<li><strong>MXFP8 训练配 FP32 主权重</strong>：MoE 专家与选定线性层使用 MXFP8 低精度计算，配合 FP32 主权重以保持精度。MXFP8 是 3.9 倍口径的来源，BF16 同配方为 2.9 倍，低精度段的收益在新硬件上更大。</li>
+<li><strong>FlashAttention 4</strong>：支持变长序列的快速注意力 kernel，是配方中的注意力实现；后续方向里严格因果的 MXFP8 注意力还在收尾，长上下文训练中注意力占大部分计算。</li>
+<li><strong>Dist-MoE 训练微基准（64 卡）</strong>：专家宽度 6,144、均衡路由、每 GPU 2,048 个 token。BF16 kernel 从 GB300 的每 GPU 1,295 TFLOP/s 升到 Vera Rubin 的 2,370 TFLOP/s，NVLink 收发从 93.5 GB/s 升到 168.4 GB/s，HBM 模型带宽从 0.835 TB/s 升到 1.528 TB/s，加速 1.83 倍；MXFP8 Mega 从 2,062 升到 3,736 TFLOP/s，NVLink 从 145.7 升到 257.9 GB/s，HBM 模型从 0.842 升到 1.525 TB/s，加速 1.81 倍。</li>
+<li><strong>Dist-MoE 推理微基准（16 卡）</strong>：BF16 从 1,320 升到 2,310 TFLOP/s，NVLink 从 133.6 升到 228.2 GB/s，HBM 模型从 2.785 升到 4.872 TB/s，加速 1.75 倍；MXFP8 Mega 从 2,338 升到 3,843 TFLOP/s，加速 1.64 倍；NVFP4 Mega 从 4,265 升到 6,100 TFLOP/s，NVLink 从 254.2 升到 392.4 GB/s，加速 1.43 倍。精度越低，计算越快，瓶颈越向通信与内存移动，代际加速比随之收窄。</li>
+<li><strong>路由口径不对称</strong>：优化运行使用强制均衡的专家路由，初始基线使用学习路由。倍数里混入了路由均衡的收益，读数时要把这一条与软件、硬件两段拆分一起看。</li>
+<li><strong>开放与上游</strong>：模型权重与训练代码全部开放，PyTorch 与 TorchTitan 改进已贡献到上游，在任何硬件上使用 PyTorch 的用户都能受益；816B 的 BF16 与 MXFP8 两份基准配方（muse_spark_816b_a42b_dist_moe_bf16_spmd_64_bf16_state_benchmark 与 muse_spark_816b_a42b_dist_moe_mxfp8_spmd_64_bf16_state_benchmark）将进入 TorchTitan 上游，64 张 Vera Rubin GPU 上以 torchrun 16 节点、每节点 4 进程启动。</li>
+<li><strong>后续方向</strong>：异步检查点在后台保存而不暂停训练，Vera Rubin 的 CPU 内存留有空间，可在优化器卸载旁暂存检查点，隐藏大部分检查点成本；继续为 Muse Spark Open 做 kernel 优化；严格因果的 MXFP8 注意力 kernel 已实现，正在完成发布前最后步骤。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>性能从哪里来</h3>
+<p>4 倍是软硬件协同设计的结果：GB300 初始 MXFP8 基线经 TorchTitan 协同优化先翻倍，Vera Rubin 再翻倍。两代 NVL72 的共同设计点是低精度计算加高带宽 NVLink，正对 MoE 训练的两个需求——选中专家的高效计算与专家间 token 的快速移动。</p>
+<h3>NVIDIA Vera Rubin NVL72</h3>
+<p>NVLink 6 单域连接 72 张 Rubin GPU 与 36 颗 Vera CPU，每 GPU 3.6 TB/s、每机柜 260 TB/s，全互联带宽让专家分发离开关键路径；NVLink-C2C 连接每颗 Vera CPU 与其 GPU，吞吐高于 GB300，卸载状态的移动在每步中显现得更少。结果在单机柜内测得；超出单机柜时，ConnectX-9 SuperNIC 经 Quantum-X800 InfiniBand 或 Spectrum-X 以太网扩展到多机柜，以自适应路由与拥塞控制处理突发 MoE 流量。</p>
+<h3>TorchTitan与PyTorch</h3>
+<p>软件栈六件套：可组合并行（FSDP2 分片、上下文并行、64 卡专家并行）、Dist-MoE 无丢弃融合通信与计算 kernel（CuTe DSL、TMA、Tensor Core MMA、warp 组特化、对称 GPU 内存、MXFP8/NVFP4、CUDA Graphs、动态打包激活缓冲）、激活卸载、FlashAttention 4、MXFP8 训练配 FP32 主权重、优化器状态卸载。改进已进入 PyTorch 与 TorchTitan 上游。</p>
+<h3>基准设置与结果</h3>
+<p>单机柜短基准：64 卡、32K 序列、每步约 210 万 token，GB300 为基线，优化运行强制均衡路由、初始基线学习路由。MXFP8 三档为 827 → 1,691 → 3,194 TFLOP/s/GPU（2,525 → 5,166 → 9,754 token/s），约 2.0 倍再到 3.9 倍；BF16 三档为 735 → 1,267 → 2,076 TFLOP/s/GPU（2,246 → 3,869 → 6,450 token/s），1.7 倍再到 2.9 倍。</p>
+<p>Dist-MoE 微基准（专家宽度 6,144、均衡路由、每 GPU 2,048 个 token）：64 卡训练设置下 BF16 加速 1.83 倍、MXFP8 Mega 加速 1.81 倍；16 卡推理设置下 BF16 加速 1.75 倍、MXFP8 Mega 加速 1.64 倍、NVFP4 Mega 加速 1.43 倍。NVLink 收发与 HBM 模型带宽同步给出，计算、通信、内存三维的代际余量可分别读。</p>
+<h3>后续方向与自己动手试</h3>
+<p>后续三项：异步检查点（CPU 内存暂存、隐藏大部分成本）、更快的 kernel、严格因果的 MXFP8 注意力（已实现、发布收尾中）。两份 816B 基准配方将进入 TorchTitan 上游，软件依赖版本在原文表格中逐项列明，候选版本与基线版本分开标注。</p>
+<h2>局限</h2>
+<ul>
+<li>早期系统、短基准：结果在 Meta 正在部署的早期 Vera Rubin NVL72 系统上以短基准运行测得稳态吞吐，不是长程预训练的端到端结果；检查点、故障恢复、数据管线等长跑成本不在口径内。</li>
+<li>路由口径不对称：优化运行用强制均衡路由、初始基线用学习路由，倍数包含路由均衡收益，不能全部归因于软件协同优化与硬件代际。</li>
+<li>单机柜、单配置：64 卡、32K 序列、每步约 210 万 token 一个工作点；多机柜扩展只给了 ConnectX-9 与网络方案的定性描述，没有多机柜实测数字。</li>
+<li>负载是建模而非原样：跑的是按 Muse Spark Open 预训练建模的负载，816B 参数、配方名含 a42b；与真实预训练的序列分布、路由倾斜与精度收敛行为的差距未展开。</li>
+<li>精度证据缺失：MXFP8 配 FP32 主权重称保持精度，但原文没有给损失曲线或下游指标对照，3.9 倍是吞吐口径而非同等质量口径的完整证明。</li>
+<li>微基准与整机倍数不可直接拼接：Dist-MoE 微基准是均衡路由、固定专家宽度与每 GPU token 数的 kernel 级数字（1.43 倍至 1.83 倍），与整机训练的 3.9 倍口径不同，前者解释瓶颈维度，后者是系统结果。</li>
+<li>无成本与功耗口径：没有每美元 token、每瓦 token 或机柜级 TCO，吞吐倍数不能直接换算成经济性结论。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li><strong>倍数拆段归因</strong>：先在旧硬件上把软件协同优化的收益测出来（GB300 上 2.0 倍），再测新硬件的增量（再约 2 倍）；换代评估时这样拆，能分清该投软件还是等硬件。</li>
+<li><strong>专家并行铺满 NVLink 域</strong>：64 卡专家并行与单域全互联对应，专家分发走 NVLink 而不落关键路径；设计 MoE 并行度时先看互联域边界，再定 EP 宽度。</li>
+<li><strong>通信与计算融合进一个 kernel</strong>：Dist-MoE 把 token 分发、专家计算与合并做成无丢弃融合 kernel，配合对称 GPU 内存、warp 组特化与动态打包激活缓冲；动态路由下不丢 token 的同时避免分发与计算串行等待。</li>
+<li><strong>卸载要看链路带宽</strong>：激活卸载与优化器状态卸载的前提是 CPU 与 GPU 链路足够快（NVLink-C2C 高于上一代），卸载才从省显存变成提吞吐；评估卸载先测往返带宽与每步暴露时间。</li>
+<li><strong>显存账三方平衡</strong>：FSDP2 分片、激活卸载、优化器状态卸载共同让 816B 装进单机柜；装不下时先分清权重、激活、优化器状态各占多少，再决定分片、卸载与重算的组合。</li>
+<li><strong>低精度配主权重</strong>：MXFP8 用于专家与选定线性层、FP32 主权重保精度，是 3.9 倍与 2.9 倍之间差距的来源；上低精度时把精度证据（损失对照）与吞吐一起测。</li>
+<li><strong>微基准拆瓶颈维度</strong>：同一 kernel 同时报 TFLOP/s、NVLink 收发与 HBM 模型带宽，精度越低加速比越收窄（1.83 倍到 1.43 倍）说明瓶颈向通信与内存移动；优化顺序应随瓶颈维度切换。</li>
+<li><strong>配方与版本一起发布</strong>：基准配方、启动命令、候选与基线依赖版本分开标注并进入上游，复现者能对齐软件状态；报性能时把配方名与版本当作结果的一部分。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
