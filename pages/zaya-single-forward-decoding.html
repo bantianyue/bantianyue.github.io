@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>vLLM ZAYA1.5-8B-Diffusion：一次前向同时起草与校验，GB300 吞吐 2.2 倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>vLLM ZAYA1.5-8B-Diffusion：一次前向同时起草与校验，GB300 吞吐 2.2 倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://vllm.ai/blog/2026-12-10-zaya1.5-8b-diffusion">https://vllm.ai/blog/2026-12-10-zaya1.5-8b-diffusion</a></div>
+<h1>vLLM ZAYA1.5-8B-Diffusion：一次前向同时起草与校验，GB300 吞吐 2.2 倍（4⭐，No.228）</h1>
+<ul>
+<li>原文：ZAYA1.5-8B-Diffusion on vLLM: Drafting and Verifying in One Forward Pass，Zyphra and Inferact（vLLM 官方博客）</li>
+<li>原文链接：https://vllm.ai/blog/2026-12-10-zaya1.5-8b-diffusion</li>
+<li>收藏日期：2026-12-11</li>
+<li>星级：4</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：ZAYA、投机解码、扩散语言模型、单次前向、Markov 起草头、vLLM、GB300、MI355X、FP8、CCA、MoE</li>
+</ul>
+<h2>一句话要点</h2>
+<p>ZAYA1.5-8B-Diffusion（Zyphra，vLLM day-0 支持）用同一套权重一次前向既校验又起草：每步 24 行（8 行因果 verify 行 + 16 行双向 mask 行），每前向平均接受 3.2 个 token；EnterpriseOps-Gym 上比自回归快 3.1 倍且分数相同，单张 GB300 吞吐 2.2 倍（1 请求）与 1.7 倍（128 请求），任意温度下输出质量无损。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>自回归解码每步只出一个 token；每 token 只有 1.3B 活跃参数的模型每步受读权重与 KV 缓存限制，GPU 算力有富余，投机解码就是把这部分富余花出去。</li>
+<li>已有投机解码路线都要多付一遍前向：独立小模型起草（如 DFlash），或草稿头起草。ZAYA 把起草与校验折进同一次前向：mask 画布双向注意力一次扩散步预测一块 token，同时因果行逐 token 校验。</li>
+<li>这是扩散语言模型进推理服务的一条新路线：同一套权重既起草又校验，不用单独草稿模型；vLLM 在 Blackwell、H200、DGX Spark、MI355X/MI350X 上全部 day-0 支持，工程细节（一次 attention 读两类行、卷积状态 ring、FP8 专家 + 融合路由）都给了。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>单次前向</strong>：每步每个请求带 24 行：8 行 verify 行（因果）校验上一轮的 7 个草稿并采样一个新 token，16 行 mask 行（双向）同时起草下一块；mask 行刻意跳过本步草稿、只锚定已验证 token，所以无论接受几个草稿，预测都成立。</li>
+<li><strong>一步提交</strong>：接受 a 个草稿，这一步提交 a+1 个 token（首次拒绝处给修正 token，整块全过给奖励 token），新 token 落在 p+a+1；新 token 之后紧跟的 7 行 mask 行（p+a+2 至 p+a+8）成为下一批草稿，其余丢弃。</li>
+<li><strong>Markov 起草头</strong>：一步扩散对每个草稿位置独立采样，相邻草稿各自可能、合起来未必可能；受 DSpark 启发的小 Markov 起草头给每行 logits 加一个来自前一个 token 的 rank-256 偏置，采样时恢复 token 间依赖，不再过一遍模型；采样温度下也保持高接受率。</li>
+<li><strong>无损</strong>：块校验对照模型自身的 LM head，输出严格服从模型分布，贪心或采样皆然；三种解码模式在所有实测 GPU 上的评测结果完全一致。草稿 logits 采样前除以校准系数（单次前向 0.6），同一份缩放后的 logits 既采样又校验。</li>
+<li><strong>双前向对比</strong>：双前向模式每步起草 15 个 token、接受 5.4 个（单次前向 3.2 个），但每步付两次前向的代价；按每前向算，单次前向 3.2 个、双前向 2.7 个、自回归 1 个。</li>
+<li><strong>实测</strong>（选定的 agentic 与推理提示词，每请求至多 4,096 输出 token、温度 1，并发 1 至 128 请求）：GB300 上 2.2 倍（1 请求）与 1.7 倍（128 请求）；GB200 上 2.1 倍与 1.6 倍；MI355X 上 1.8 倍（8 请求）与 1.25 倍（128 请求）；EnterpriseOps-Gym（649 项多步企业任务）快 3.1 倍且分数相同。</li>
+<li><strong>模型</strong>：8.8B 总参数、每 token 1.3B 活跃参数；40 层，每层压缩卷积注意力 + top-1 MoE，隐藏层 2,048 维；CCA：8 个 query 头、2 个 KV 头，头维 128，半个头维用旋转位置编码；16 个 SwiGLU 专家，宽 2,048，top-1，路由可跳过专家；词表 262,272，词向量与 LM head 共享权重；上下文 131,072 token；BF16 下 KV 缓存每 token 40 KiB，131K 满上下文 5 GiB。</li>
+<li><strong>CCA</strong>：在比残差流更小的空间里跑注意力（query 1,024 维、key 与 value 各 256 维）；注意力之前两次短卷积把每个 token 的 query 与 key 同前两个 token 的混合，一个 KV 头从前一个 token 取 value；注意力本身是普通分组查询注意力，vLLM 用标准分页 KV 缓存服务。</li>
+<li><strong>路由</strong>：把每个 token 投到 256 维，加上从上一层路由传来的运行状态，过一个小 MLP，在 17 个选项里挑一个：16 个专家之一，或不选专家。</li>
+<li><strong>vLLM 集成</strong>：一次 attention 同时读两类行的 KV 缓存（Blackwell 32 请求内 FlashInfer TensorRT-LLM 注意力核、之上 FlashAttention 4 的 per-request KV 切分；H200 用 FlashAttention 3，DGX Spark 用 FlashAttention 2；MI355X/MI350X 一个 HIP 核）；卷积状态放进按 token 位置索引的 ring，拒绝的草稿不用回滚；专家 BF16 发布、加载时量化为 FP8（Blackwell 至多 4,096 行的步跑 TensorRT-LLM MXFP8 MoE 核，更大的步跑 DeepGEMM；H200 另有至多 1,280 行小批量专家核）；路由的归一化、三层 MLP 与 top-1 选择跑在一个 CuTe DSL 核里。</li>
+<li><strong>用法</strong>：<code>--speculative-config '{"method": "single_forward"}'</code> 一个标志开启；另有双前向模式；Zyphra 推荐温度 0.6、top-p 0.95；思考默认混合；MI355X 单次前向一次最多 256 个请求，DGX Spark 上 <code>--gpu-memory-utilization 0.5 --max-num-seqs 24</code>。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>单次前向自投机解码</h3>
+<ul>
+<li>自回归解码的瓶颈是访存不是算数：1.3B 活跃参数的模型每步读权重与 KV 缓存，GPU 有算力富余；投机解码把富余花在起草与校验上。</li>
+<li>ZAYA 的改法：mask 画布双向注意力一次扩散步预测一块 token，同时因果行逐 token 校验；vLLM 把两类行放进同一次前向。</li>
+</ul>
+<h3>两种行，一张注意力掩码</h3>
+<ul>
+<li>24 行 = 8 行 verify（因果：已验证锚点 x + 上一步 7 个草稿 d1–d7）+ 16 行 mask（双向：位置 p+1 起的 mask token，看已验证 token 与彼此）。</li>
+<li>mask 行跳过本步草稿、只锚定已验证 token：无论接受几个草稿，预测都成立。</li>
+</ul>
+<h3>一步走完：校验、留 token、取下一批草稿</h3>
+<ul>
+<li>校验：按顺序接受草稿，从最后一个被接受草稿之后的 verify 行采样一个新 token；接受 a 个草稿提交 a+1 个 token。</li>
+<li>每种结果都有一行 mask：16 行覆盖全部结果，新 token 之后紧跟的 7 行成为下一批草稿，其余丢弃；校验与起草同时结束，下一步立即开始。</li>
+<li>Markov 起草头：rank-256 偏置恢复 token 间依赖，采样温度下也保持高接受率；多数起草器只在贪心解码下表现好。</li>
+<li>无损：块校验对照自身 LM head；三种模式评测结果在所有实测 GPU 上完全一致；校准系数 0.6 抬高接受率、不改变输出。</li>
+<li>下一步：新 token 与 7 个草稿成为下一步的 verify 行，16 行新 mask 行随行；没有只起草的前向。</li>
+</ul>
+<h3>一次前向还是两次前向</h3>
+<ul>
+<li>双前向：每次校验后第二遍 mask 行前向从最新 token 起草下一块，一步 15 个草稿、接受 5.4 个；代价是两次前向，每遍重读全部权重与 KV 缓存。</li>
+<li>吞吐：NVIDIA 低并发下单次前向领先（1 与 4 请求时为双前向的 1.06 倍至 1.10 倍），MI355X 全并发段领先（1.04 倍至 1.24 倍）；GB200 与 GB300 上 8 请求起两种模式大体相当。</li>
+</ul>
+<h3>模型架构</h3>
+<ul>
+<li>沿用 ZAYA1-8B 的架构与预训练 base checkpoint（vLLM 自 11 月起支持），进一步训练以用掩码扩散起草、并在长 agent 会话里保持稳定。</li>
+<li>架构参数表 8 项：参数、层数、注意力、MoE、词表、上下文、KV 缓存、起草。</li>
+<li>CCA：query 1,024 维、key/value 各 256 维，隐藏层 2,048 维；两次短卷积混合前两个 token，一个 KV 头从前一个 token 取 value。</li>
+<li>路由：256 维投影 + 上一层路由的运行状态 + 小 MLP，17 选 1（含跳过专家）。</li>
+</ul>
+<h3>vLLM 集成与优化</h3>
+<ul>
+<li>一次 attention 读两类行：每层为每个请求的全部 24 行只读一次缓存；按硬件分后端（Blackwell/H200/DGX Spark/MI355X 各有核）。</li>
+<li>卷积状态不用回滚：按 token 位置索引的 ring，位置 P 的一步读 P−2 与 P−1 的条目；为被拒草稿写下的条目之后会被覆盖。</li>
+<li>FP8 专家与融合路由：加载时 BF16→FP8 量化；Blackwell 上路由的归一化、三层 MLP 与 top-1 选择跑在一个 CuTe DSL 核里，下投影折进注意力 GEMM。</li>
+<li>模型自己选默认配置：单次前向一步每个请求带 24 行，vLLM 为每个步尺寸捕获 CUDA 图；FP8 专家与注意力后端等选择在不设标志时对扩散 checkpoint 生效，serve 命令不需要调优标志。</li>
+<li>AMD：HIP 核用 FP8 副本跑 FP8 专家，几行的小步用 BF16 GEMV；路由尾巴跑在一个权重放寄存器的核里，Markov 采样与 NVIDIA 一样跑 FP8。</li>
+</ul>
+<h3>实测：整条曲线上移</h3>
+<ul>
+<li>单次前向把整条曲线同时抬高、右移：任何并发下每个用户拿 token 更快、GPU 服务的总量也更多。</li>
+<li>增益在低并发最大（解码步受内存读取限制）；并发上去后每步算得更多，每个单次前向请求又给一步加 24 行（自回归只加 1 行）。</li>
+</ul>
+<h3>上手用</h3>
+<ul>
+<li>三种模式一张表：单次前向（mask 行随校验前向同行，每步 7 个草稿）、双前向（每次校验后另跑一遍，每步 15 个草稿）、自回归（不设）。</li>
+<li>三个 Docker 命令：NVIDIA Blackwell/H200、AMD MI355X/MI350X（<code>VLLM_ROCM_USE_AITER=1</code>、<code>--max-num-seqs 256</code>）、DGX Spark（<code>--gpu-memory-utilization 0.5 --max-num-seqs 24</code>）。</li>
+<li>OpenAI 兼容客户端示例：温度 0.6、top-p 0.95、<code>enable_thinking</code> 设 True 总推理、设 False 直接回答。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>增益集中在低并发：并发上去后每步算得更多，24 行/请求的额外开销上升；128 请求时 GB200/GB300 上 1.6 倍至 1.7 倍，MI355X 上 1.25 倍。</li>
+<li>与双前向比，单次前向每步接受的 token 更少（3.2 对 5.4）；8 请求起 GB200/GB300 上两种模式吞吐大体相当，选哪种看并发。</li>
+<li>实测用的是选定的 agentic 与推理提示词、温度 1、每请求至多 4,096 输出 token；换提示词分布与温度，接受率会变。</li>
+<li>MI355X 上单次前向一次最多 256 个请求；DGX Spark 上须限制内存份额与在途请求数。</li>
+<li>模型只在 ZAYA1.5-8B-Diffusion 这一系上验证过这套解码；更早的 ZAYA1 checkpoint 保持 vLLM 常用默认配置。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>同一套权重既起草又校验：mask 画布 + 因果 verify 行放进同一次前向，不用单独草稿模型、不用额外一遍前向。</li>
+<li>mask 行锚定已验证 token、不看本步草稿：16 行覆盖全部接受结果，校验与起草同时结束。</li>
+<li>Markov 起草头：rank-256 偏置在采样时恢复 token 间依赖，采样温度下保持高接受率。</li>
+<li>卷积状态 ring：按 token 位置索引，拒绝的草稿不用回滚。</li>
+<li>一次 attention 读两类行：每层为每个请求的全部 24 行只读一次 KV 缓存。</li>
+<li>报告口径：每前向接受 token 数（3.2/2.7/1）与每步接受 token 数（3.2/5.4）是两个口径，别混用；吞吐倍数要注明并发与硬件。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
