@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SGLang生成式检索:beam_width一个参数,同延迟负载4到9倍（4⭐，No.246） · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>SGLang生成式检索:beam_width一个参数,同延迟负载4到9倍（4⭐，No.246）</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.lmsys.org/blog/2026-12-11-sglang-generative-retrieval">https://www.lmsys.org/blog/2026-12-11-sglang-generative-retrieval</a></div>
+<h1>No.246 SGLang生成式检索:beam_width一个参数,同延迟负载4到9倍</h1>
+<ul>
+<li>原文：Serving Generative Retrieval in SGLang，LMSYS</li>
+<li>原文链接：https://www.lmsys.org/blog/2026-12-11-sglang-generative-retrieval</li>
+<li>收藏日期：2026-12-12</li>
+<li>星级：4</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：SGLang、生成式检索、beam 搜索、Trie-Head、shared-context attention</li>
+</ul>
+<h2>一句话要点</h2>
+<p>SGLang v1.0.0 把生成式检索做成普通请求：beam_width 一个参数，beam group 共享 prompt KV，Trie-Head 只投影当前码本的有效子节点并分块流式保留全词表归一化，shared-context attention 对每 tile 最多 128 个 beam 只读一次 prompt；单张 H200 上 LinkedIn 两负载容量从 3 升到 28 QPS、从 6 升到 24 QPS，同延迟负载 4 到 9 倍，等于用 11% 到 25% 的推理 GPU 承接同一负载。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>宽 beam 是与聊天完全不同的负载形态：一个 prompt、三步解码、数千条候选序列。两项成本都被点名：全词表打分后约束检查丢弃绝大部分；每个 beam 重读同一份 prompt。解法一一对应。</li>
+<li>Trie-Head 的关键不在少算，而在分数不变：只投影当前码本的同时分块流式计算全词表归一化因子，有效 token 保留全词表分数，不用重训，Python 回调离开解码循环。</li>
+<li>shared-context attention 把共享前缀思路用到 beam group：128-beam tile 下 B=2,000 时 prompt 读取从 2,000 次降到 16 次，online-softmax 合并数学精确。</li>
+<li>容量口径写得克制：p95 1.2 秒内且至少 98% 完成才算通过；成本估计明说只算推理、是推导值不是实测节省；集合一致率 97.50%/93.58% 与逐比特等价的区别也写清。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>容量</strong>：单张 H200，Qualification Retrieval Platform 3→28 QPS，Hiring Assistant 6→24 QPS；同负载 GPU 需求约 25% 与 11%，离线打标 GPU 小时降到 18% 到 28%。</li>
+<li><strong>组件</strong>：资格检索并发 4，Trie-Head 单用 1.21 倍、shared-context attention 单用 2.52 倍、合用 4.23 倍；Hiring Assistant 并发 8，各自 1.50 倍、合用 2.37 倍（不同构建，非同构建消融）。</li>
+<li><strong>OneRec</strong>：无目录约束整批 P99，24 对全部新版快 1.43 到 6.58 倍；L20 1.7 到 5.7 倍、H20 1.9 到 4.7 倍。</li>
+<li><strong>发射开销</strong>：256-beam 请求 GPU 曾闲置 69%；sync-free launch 降平均延迟 12.2% 到 22.5%，beam CUDA graph B300 上最高降 66.9% 且逐比特一致，下一版交付。</li>
+<li><strong>限制</strong>：只在原生 API；SID 深度固定、max_new_tokens 等于码本数；固定宽度 graph；不能与投机解码、prefill-decode 分离、DP 注意力组合。</li>
+</ul>
+<h2>分节提炼</h2>
+<h3>1. 生成式检索形态</h3>
+<ul>
+<li>目录条目有语义 ID，3 个码本各出 1 个代码；合法 ID 构成 trie，beam 宽度 B 为 1,800 与 2,000。</li>
+<li>两个 LinkedIn 负载：Hiring Assistant 寻源（稀疏 trie、每码本 8,192 代码、prompt 252 token、1.7B 模型）与 Qualification Retrieval Platform（稠密 trie、256 代码、prompt 平均 1,653 token、0.6B 模型）。</li>
+</ul>
+<h3>2. 三处机制</h3>
+<ul>
+<li>beam group：请求成组，行共享 prompt KV，调度器恰好预留解码槽位、永不抢占组的一部分；宽度逐请求可变，已测 5,000。</li>
+<li>Trie-Head：trie 张量文件随模型交付、加载校验、常驻 GPU；每步投影几百到几千个 token；归一化分块流式；每步保留 B 个而非 2B 个候选；保留分数从 N×V 缩到 N×C。</li>
+<li>shared-context attention：beam query 分 tile（最多 128），prompt K/V 每 tile 读一次，私有尾部分开算，online-softmax 精确合并。</li>
+</ul>
+<h3>3. 基准口径</h3>
+<ul>
+<li>5 轮、每轮 1,000 个实测请求；基线 SGLang 0.5.19 beam 搜索加 Python CLP；模型与权重不变。</li>
+<li>graph 重放 B300、Qwen3-0.6B、一百万条目 trie、2,048 token prompt、256 beam；成本估计只覆盖 GPU 推理。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
