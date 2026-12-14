@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.258 UnifiedKV跨阶段KV池:借预填充GPU闲置HBM,goodput涨1.49到1.77倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.258 UnifiedKV跨阶段KV池:借预填充GPU闲置HBM,goodput涨1.49到1.77倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://arxiv.org/abs/2612.15197">https://arxiv.org/abs/2612.15197</a></div>
+<h1>No.258 UnifiedKV跨阶段KV池:借预填充GPU闲置HBM,goodput涨1.49到1.77倍</h1>
+<ul>
+<li>原文：UnifiedKV: Cross-Phase KV Pooling for Disaggregated Sparse LLM Serving，arXiv 2612.15197</li>
+<li>原文链接：https://arxiv.org/abs/2612.15197</li>
+<li>收藏日期：2026-12-14</li>
+<li>星级：4</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、KV 缓存、PD 分离、稀疏注意力、MLA、NVLink、vLLM</li>
+</ul>
+<h2>一句话要点</h2>
+<p>配对预填充与解码 GPU 同置 NVLink 域，热稀疏页留解码侧、88% 冷页池化闲置预填充 HBM，逐层块管理加容量感知调度加双粒度缓存与组播拉取；三稀疏 MoE 模型 SLO goodput 比纯 HBM vLLM 高 1.49 到 1.77 倍、比 HiSparse 高 1.51 到 1.70 倍，严 SLO 高至 5.30 倍。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>容量延迟两难与三观察量化完整：预填充运行占用 5.2% 到 8.2%，解码 94.3% 到 95.2%。</li>
+<li>逐层页表解决跨层热度分化，每层迁 40% 页在耦合分配下只释放 7.6% 物理块。</li>
+<li>非对称调度利用计算内存不对称，高复用请求倾斜独立实例，goodput 再涨 15.6% 到 26.5%。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>端到端</strong>：峰值 goodput 收益随内存压力增长，Mistral-Large-4 比 DP8 高 1.77 倍、比 HiSparse 高 1.70 倍。</li>
+<li><strong>背压</strong>：P90 交接停顿降 17.0 倍到 0.91 秒，解码 P99 占用 81.7% 降到 62.0%。</li>
+<li><strong>缓存</strong>：12% 热页加 1024 槽 token 缓冲未命中 6.0%，关键路径取数流量砍 35.3%。</li>
+<li><strong>取数</strong>：NVLink 组播边际带宽 326 GB 每秒对 PCIe 41.3，78 层传输低 43%/34%。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
