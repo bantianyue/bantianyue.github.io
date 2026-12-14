@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.260 FA2仍用Ampere的HMMA:B200上TCA 51%而MFU不足8%,每指令只驱动四分之一通道 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.260 FA2仍用Ampere的HMMA:B200上TCA 51%而MFU不足8%,每指令只驱动四分之一通道</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/i/article/2132099230097637377">https://x.com/i/article/2132099230097637377</a></div>
+<h1>No.260 FA2仍用Ampere的HMMA:B200上TCA 51%而MFU不足8%,每指令只驱动四分之一通道</h1>
+<ul>
+<li>原文：TCA 51%，MFU 不足 8%——GPU 的隐藏性能损耗，X Article 2132099230097637377</li>
+<li>原文链接：https://x.com/i/article/2132099230097637377</li>
+<li>收藏日期：2026-12-14</li>
+<li>星级：4</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、CUDA、FlashAttention、Tensor Core、HMMA、UTCHMMA、B200、NCU</li>
+</ul>
+<h2>一句话要点</h2>
+<p>FA2 在 B200 上 TCA 51%、MFU 7.65%，时钟矫正后恒定 4 倍；根因是 Ampere 时代 per-warp HMMA 每条只驱动 Tensor Core 4 组通道中 1 组，每活跃周期 512 FLOPs，cuDNN 的 UTCHMMA 达 2048，同计算量快 2 倍。</p>
+<h2>为什么值得读</h2>
+<ul>
+<li>MFU 与 TCA 的 GAP 三来源拆清：功率墙降频、老指令四分之一算力、tile padding。</li>
+<li>NCU 对照实验推翻 occupancy 叙事：2-warp TCA 与 FLOPs 同翻倍，MFU/TCA 恒 0.25。</li>
+<li>三代编程模型断代：HMMA、WGMMA、UTCHMMA 加 TMEM，兼容不等于高效。</li>
+</ul>
+<h2>核心结论</h2>
+<ul>
+<li><strong>指令账</strong>：同 34.4B FLOPs，FA2 全 HMMA 8388608 条，cuDNN 全 UTCHMMA 65536 条。</li>
+<li><strong>横评</strong>：cuDNN MFU 高至 47.64%，FA2 最高 16.01%，FA4 最高 33.53%。</li>
+<li><strong>历史</strong>：HMMA 在 A100 打满、H100 约 63%、B200 只剩 25%。</li>
+<li><strong>行动</strong>：换卡先看 kernel 指令代际、TMA、Accumulator 位置，指令不对 75% 硅片空转。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
