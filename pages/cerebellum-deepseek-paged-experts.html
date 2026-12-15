@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.271 Cerebellum把475GiB的DeepSeek V4.1 Flash塞进单张H200:Paged Experts专家换页 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.271 Cerebellum把475GiB的DeepSeek V4.1 Flash塞进单张H200:Paged Experts专家换页</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.cerebellumlabs.ai/blog/deepseek-paged-experts/">https://www.cerebellumlabs.ai/blog/deepseek-paged-experts/</a></div>
+<h1>No.271 Cerebellum把475GiB的DeepSeek V4.1 Flash塞进单张H200:Paged Experts专家换页</h1>
+<ul>
+<li>原文链接：https://www.cerebellumlabs.ai/blog/deepseek-paged-experts/</li>
+<li>收藏日期：2026-12-15</li>
+<li>星级：4⭐</li>
+<li>主题：MoE 架构</li>
+<li>标签：MoE 架构</li>
+<li>一句话要点：475 GiB 的 DeepSeek V4.1 Flash 靠 SGLang Paged Experts 跑上单张 140 GiB H200：每层 384 个专家全放 pinned 主机内存，GPU 留 157 个槽位按 LRU 经 PCIe 换页，单用户 62 token/s 中位数，代价是批处理收益消失与长提示换页税，冷启动从 33 分钟压到 12 分钟。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>同一机制在 LMSYS 官方博客（No.169）之后，第一次在三倍规模模型与数据中心卡上的完整实测账本：装载切分（KV 缓存与专家槽位旋钮）、单用户与多用户吞吐、长提示首 token 延迟、每小时成本对照双 B200、冷启动逐项拆解。定制模型低并发场景的单卡部署决策可以直接引用这组数字。</p>
+<h2>核心结论</h2>
+<ul>
+<li>构成：检查点 475 GiB，路由专家 269 GiB、Engram 表 189 GiB、其余约 18 GiB；458 GiB 是单个 token 几乎不碰的权重。</li>
+<li>稀疏性：40 层每层 384 个路由专家，token 选 6 个加 1 个共享专家，只读每层专家权重 1.6%；连续 token 复用使缺失频率比均匀路由低 6.5 到 36 倍。</li>
+<li>机制：Paged Experts 把显存当专家缓存，路由器无感知，缺失专家经 PCIe 拷进 LRU 槽位；单专家 17.9 MiB，一次缺失远不到一毫秒；计算核与权重不变，只改驻留位置。</li>
+<li>装载：8 并发、65,536 上下文先预留 KV 缓存（524,288 token），剩余给每层 157/384 个专家共 109.96 GiB；Engram 表放主机内存，稠密部分常驻 GPU。机器为单 H200 加 560 GiB 主机内存，内存每小时 4.48 美元接近 GPU 的 4.99 美元。</li>
+<li>速度：单用户 57 到 70 token/s（中位数 62，约不分页三分之一）；1 到 12 用户总吞吐 55 到 75 token/s，批处理收益被专家不共享吃掉；不分页双 B200 单用户 199、总吞吐超 2,000 token/s。</li>
+<li>成本：每小时醒着成本 10.22 美元对 18.29 美元，降 44%；繁忙共享端点是坏交易，几个用户的定制模型是好交易。</li>
+<li>长提示：分块预填充几乎用遍全部专家，1,700 token 首 token 约 2 秒、25,000 token 约 10 秒，期间其他用户暂停 7 到 8 秒；前缀缓存命中追问 1.0 到 1.5 秒。</li>
+<li>冷启动：首次 33 分钟（读 Engram 8、编译超连接核 5、重打包 15,360 个专家 9、捕获 CUDA 图编译 9）；保存重打包专家与编译核（约 50 MB，315 秒降 4 秒、564 秒降 13 秒）、16 线程并行读表（420 秒降 96 秒）、读写重叠后 12 分钟，剩余几乎全是读 476 GiB。</li>
+<li>快照不可靠：GPU 显存快照持 485 GiB 主机内存加 129 GiB 显存，三次尝试一次 3.7 分钟成功、一次回退完整启动、一次 11 分钟未恢复完。</li>
+<li>硬件边界：H100 可跑（每层 70 个专家，37 到 44 token/s）；B200/B300 不支持，分页所需 4-bit 核只支持 Hopper 与 RTX 级 Blackwell。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>为什么模型必须装进显存</h3>
+<p>HBM 4.8 TB/s 对 PCIe 52.8 GB/s 差约 90 倍，每 token 必读权重必须常驻 GPU；出路在 MoE 稀疏性，不在带宽。</p>
+<h3>每个token只用少数专家</h3>
+<p>1.6% 读取率加跨 token 复用是分页成立的前提；Engram 表同理可放主机内存，vLLM 与 SGLang 均支持。</p>
+<h3>Paged Experts</h3>
+<p>操作系统分页类比落到专家粒度：K 槽位、pinned 主机内存全量、LRU 换入、路由器无感知、计算不变。</p>
+<h3>一张H200装得下什么</h3>
+<p>KV 缓存先预留、余量给槽位，切分是旋钮：上下文或并发降一档，专家驻留升一档，拷贝随之减少。</p>
+<h3>代价与取舍</h3>
+<p>单用户可用、多用户不扩展、长提示交税；投机解码草稿头在分页下尚不可用，是单用户差距的一部分。</p>
+<h3>冷启动改进</h3>
+<p>重打包与编译产出字节确定，保存复用；读取并行化与重叠；核缓存第二目录漏保存曾每启动多花五到六分钟。</p>
+<h3>后续方向</h3>
+<p>冷启动也分页：先加载 18 GiB 稠密部分作答，专家按需从存储换入，后台填充其余，目标撑起缩到零。</p>
+<h2>局限</h2>
+<ul>
+<li>实测为单机单配置（Modal、1017 与 1214 发布版），无多请求长度分布下的尾延迟数据。</li>
+<li>与双 B200 对照的成本口径含主机内存与核数，换云厂商单价结论会变。</li>
+<li>分页下投机解码不可用，单用户速度差距中有多少来自拷贝、多少来自草稿头缺失，未拆分量化。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>槽位与 KV 缓存切分按并发与上下文反推：先定服务形态，再算 K，不要先定 K。</li>
+<li>冷启动拆账方法：读存储、编译、重打包、图捕获逐项计时，字节确定的步骤全部缓存复用，注意框架的第二缓存目录。</li>
+<li>低并发定制模型选型账：比每小时醒着成本，不比峰值吞吐；批处理收益在专家分页下默认不存在。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
