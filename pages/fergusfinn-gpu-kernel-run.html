@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.266 跑一个CUDA kernel要900次ioctl:从nvcc编译、QMD描述符到门铃寄存器 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.266 跑一个CUDA kernel要900次ioctl:从nvcc编译、QMD描述符到门铃寄存器</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://fergusfinn.com/blog/what-happens-when-you-run-a-gpu-kernel/">https://fergusfinn.com/blog/what-happens-when-you-run-a-gpu-kernel/</a></div>
+<h1>No.266 跑一个CUDA kernel要900次ioctl:从nvcc编译、QMD描述符到门铃寄存器</h1>
+<ul>
+<li>原文链接：https://fergusfinn.com/blog/what-happens-when-you-run-a-gpu-kernel/</li>
+<li>收藏日期：2026-12-15</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化</li>
+<li>一句话要点：一个向量加法 kernel 从源码到 warp 执行的完整链路：nvcc 编译链、fatbin 嵌入、主机 stub 注册、pushbuffer/GPFIFO/QMD 启动通道、门铃寄存器、SM 静态调度与合并内存路径，ncu 实测 10.78 µs 纯带宽受限。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>把平时黑盒的 kernel 启动拆到寄存器级：参数如何进常量 bank、QMD 描述符如何经 pushbuffer 送达、门铃为何存在、SASS 指令的控制载荷如何决定 warp eligibility。读完对启动开销、occupancy 决定因素、记分牌屏障停顿都有可定位的物理对应。</p>
+<h2>核心结论</h2>
+<ul>
+<li>编译链：cicc 编 PTX（虚拟 ISA，无限类型寄存器），ptxas 转 SASS；fatbin 打包 cubin 与压缩 PTX 嵌进主机可执行文件 .nv_fatbin 节，PTX 是架构不覆盖时驱动 JIT 的兜底。</li>
+<li>参数传递：主机 stub 把参数按偏移 0/8/16/24 打包，对应 SASS 读常量 bank 0 的 0x160/0x168/0x170/0x178；常量内存广播读一次服务 32 lane。</li>
+<li>启动通道：驱动把 QMD（网格/block 维度、寄存器与共享内存需求、SASS 地址、常量 bank 地址、完成信号量）以 method 写进主机 RAM 的 pushbuffer，GPFIFO 条目指向该跨度，推进 GP_PUT 后写门铃寄存器；Turing 后 host engine 不再嗅探 USERD，门铃必需。cuLaunchKernel 敲门铃即返回。</li>
+<li>模块懒加载：CUDA 12.2 起默认 LAZY，cubin 在 kernel 首次启动时才上传；上下文与通道在首次 GPU 调用时创建，libcuda.so.1 动态打开。</li>
+<li>Occupancy：4096 block × 256 线程，ptxas 预留 16 寄存器/线程；AD102 每 SM 上限 1536 线程、65536 寄存器，线程上限更紧，每 SM 最多 6 block（48 warp），4 个子分区各 12 warp。</li>
+<li>静态调度：128 位 SASS 指令带控制载荷（stall 计数、yield 提示、6 个记分牌屏障索引）；两条 LDG 置位 B2，FADD 等 B2，FADD→STG 用 stall=5。硬件调度开销接近零。</li>
+<li>内存路径：32 线程连续 4 字节访问合并成四个 32 字节扇区请求，经 L1、72 MB L2、GDDR6X；输出 c 留在 L2 不落 DRAM，拷贝引擎直读 L2 跨 PCIe。</li>
+<li>实测：10.78 µs，DRAM 吞吐 79.65% 峰值（读 8.4 MB，约 780 GB/s），warp 活跃 82.77%，发射占比 5.17%，算术强度为每 12 字节一次 FADD。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>编译</h3>
+<p>PTX 拼一个地址要三条指令（cvta.to.global、mul.wide.s32、add.s64），SASS 融合成单条 IMAD.WIDE；十几个虚拟寄存器塌缩到七个真实寄存器，分配器实际预留 16 个。S2R 读 SR_CTAID.X/SR_TID.X。</p>
+<h3>主机触发</h3>
+<p>cudafe++ 插入隐藏构造函数在 main 前注册 fatbin，映射主机函数指针到设备修饰名；启动 stub 以主机哑函数地址为查找键，经 libcuda.so.1 进入 nvidia.ko 的 ioctl 对话。</p>
+<h3>送上 GPU</h3>
+<p>pushbuffer 存 method（寄存器地址加值），GPFIFO 是指针环，GP_GET/GP_PUT 游标在设备内存 USERD。SET_INLINE_QMD_ADDRESS 与 LOAD_INLINE_QMD_DATA 把 QMD 流式写入；host engine DMA 拉取 method 后把 QMD 交计算工作分发器（GigaThread Engine）。</p>
+<h3>逐条指令</h3>
+<p>分发器把 4096 block 摊到 128 SM；每 SM I-cache 缓存同一条 VRAM 指令流，warp 各自 PC（Volta 后每线程 PC 与调用栈，发射仍 per-warp）。控制载荷位布局由微基准社区逆向（Citadel 论文、maxas 笔记），Maxwell 到 Ada 字段演化、概念不变。</p>
+<h3>回到 CPU</h3>
+<p>最后 block 退役发布 QMD 的完成信号量（fence 字 23-24）；默认流上的 cudaMemcpy 被信号量门控，拷贝引擎 DMA 后发布自己的信号量，主机 printf 输出。</p>
+<h2>局限</h2>
+<ul>
+<li>单卡消费级 RTX 4090（AD102、GDDR6X）实测，数据中心卡的 HBM 与多卡路径未覆盖。</li>
+<li>驱动版本相关细节（libcuda.so.590.48.01、ioctl 次数）随版本变化。</li>
+<li>附录的逆向方法（interposition hook、pushbuffer 解码、QMD 布局、ioctl 解码、控制字解码）未收入公众号版，需要时查原文附录。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>查启动开销：先分清上下文创建、模块懒加载、QMD 构建与门铃的固定成本，再看 kernel 本体。</li>
+<li>查 occupancy：寄存器与线程上限哪个更紧，用每线程寄存器数与 block 大小直接算驻留 block。</li>
+<li>查停顿：SASS 控制载荷的 stall/yield/屏障能定位 warp 为何不 eligible，cuobjdump -sass 的原始编码里可读。</li>
+<li>查带宽：算术强度低时先看合并与 L2 驻留，输出不落 DRAM 能省一趟总线。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
