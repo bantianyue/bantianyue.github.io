@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.269 一次长对话吃掉半张H100:KV缓存开始搬到SSD · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.269 一次长对话吃掉半张H100:KV缓存开始搬到SSD</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/DevikaaNair/status/2132536514248888484">https://x.com/DevikaaNair/status/2132536514248888484</a></div>
+<h1>No.269 一次长对话吃掉半张H100:KV缓存开始搬到SSD</h1>
+<ul>
+<li>原文链接：https://x.com/DevikaaNair/status/2132536514248888484</li>
+<li>收藏日期：2026-12-15</li>
+<li>星级：4⭐</li>
+<li>主题：推理可观测</li>
+<li>标签：推理可观测</li>
+<li>一句话要点：长对话 KV 缓存约 330 KB/token、128K 上下文约 40 GB 占半张 H100，HBM 每 GB 220 美元对 SSD 1.25 美元的 176 倍价差，逼出提前取数加 GPU 直发读取的 SSD 卸载路线，瓶颈从带宽转到闪存延迟与垃圾回收尾延迟。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>KV 缓存分层存储的完整账本：容量账（每 token 字节数到长上下文总量）、价格账（HBM 与 SSD 每 GB 成本）、延迟账（带宽够用、首字节慢数百倍），再到三家落地形态与 SSD 固件层的新瓶颈。数字口径齐全，可直接对照自有推理服务的缓存分层设计。</p>
+<h2>核心结论</h2>
+<ul>
+<li>容量：Llama 3 70B 16 位精度 KV 缓存约 330 KB/token，128K token 对话约 40 GB，H100 80 GB HBM 的一半；智能体多步运行加指令复用使缓存长期驻留。</li>
+<li>阶梯：H100 每 SM 256 KB 寄存器与 256 KB 共享内存/L1，50 MB L2 全 SM 共享，80 GB HBM 约 3.35 TB/s，再往下 CPU 内存与 NVMe SSD。</li>
+<li>价格：HBM 约 220 美元/GB，SSD 约 1.25 美元/GB，相差约 176 倍；80 GB HBM 仅内存约 17,600 美元。</li>
+<li>延迟：Gen5 SSD 顺序读 14.8 GB/s 接近 DDR3 单通道 12.8 GB/s；RAM 首字节约 100 ns，闪存数十微秒，慢数百倍，外加 PCIe、NVMe 驱动、操作系统逐层叠加。</li>
+<li>解法三件套（MiniMax MFlashKV）：模型预测两层后要用的 KV 块提前取数；16 token 块对齐 4 KiB 页，一次未命中一次 4 KiB 读；GPU 自发 SSD 读请求、自定义内核模块绕开 Linux 块层。768 会话中位 TPOT 14.2 毫秒，与全 HBM 持平。</li>
+<li>落地规模：铠侠与英伟达约 1.1 PB SSD 机架级扩显存测试；DeepSeek 3FS 约 100 PiB SSD 存 KV 缓存，智能体会话留 3 天、聊天会话留 7 天。</li>
+<li>固件瓶颈：闪存按页写按块擦，垃圾回收搬运有效页，FTL 模拟基线写放大约 1.8 倍；后台回收造成随机读延迟尖峰，GPU 等缓存即卡 token。间接单元 4K 的盘预计优于 16K 的高密度 QLC 盘。</li>
+<li>取舍：去掉模型重训练精度受损，闪存不替代 HBM；变化的是存储与内存的界线，难点转到盘的读延迟稳定性。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>40 GB从哪来</h3>
+<p>KV 缓存是已读内容的计算结果存档，每 token 添约 330 KB，128K 上下文累积约 40 GB；智能体场景缓存须全程驻留。</p>
+<h3>GPU内部的内存阶梯</h3>
+<p>寄存器、共享内存、L2、HBM、CPU 内存、SSD 六级，越上越快越小；加速的本质是把数据放高处。</p>
+<h3>为什么不直接加HBM</h3>
+<p>HBM 快但贵，176 倍价差使扩容不可持续，问题转为大部分缓存能否不住 HBM。</p>
+<h3>SSD为什么一直被认为太慢</h3>
+<p>带宽与内存同量级，首字节延迟差数百倍，叠加 PCIe、驱动、操作系统路径，GPU 同步等待不可接受。</p>
+<h3>技巧:提前要数据,绕开中间层</h3>
+<p>预测提前取、页对齐、GPU 直发三件套把等待藏进计算；三家形态一致，热数据留 HBM、冷数据停闪存、需前取回。</p>
+<h3>SSD内部:垃圾回收</h3>
+<p>页写块擦与失效标记逼出垃圾回收，写放大与延迟尖峰随之而来；独占盘与间接单元大小成为推理侧选盘参数。</p>
+<h3>取舍:闪存不替代HBM</h3>
+<p>方案依赖模型侧预测训练，HBM 仍管热路径；存储与内存界线移动，盘尾延迟进入推理系统预算。</p>
+<h2>局限</h2>
+<ul>
+<li>价格与延迟数字多为估算与典型值（MiniMax 估算、9100 Pro 标称、FTL 小模拟器），非统一基准实测。</li>
+<li>MFlashKV 的 768 会话 TPOT 只给中位数，无尾延迟与精度损失量化细节。</li>
+<li>铠侠与英伟达 1.1 PB 为测试阶段消息，无公开性能数据。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>KV 缓存容量速算：每 token 字节数乘上下文长度，先算占 HBM 比例再谈分层。</li>
+<li>卸载设计三查：预测提前量是否覆盖闪存延迟、块大小是否对齐 4 KiB 页、读路径是否绕开 CPU 与块层。</li>
+<li>选盘参数新增间接单元与垃圾回收尾延迟，独占盘避免外部写入干扰。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
