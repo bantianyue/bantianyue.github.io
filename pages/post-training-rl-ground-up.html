@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.261 后训练与RL全栈拆解 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.261 后训练与RL全栈拆解</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/iykshani/status/2132494929977065958">https://x.com/iykshani/status/2132494929977065958</a></div>
+<h1>No.261 后训练与RL全栈拆解:GRPO负梯度,验证器盲区,Muon遗忘与异步RL</h1>
+<ul>
+<li>原文链接：https://x.com/iykshani/status/2132494929977065958</li>
+<li>收藏日期：2026-12-15</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程</li>
+<li>一句话要点：0.5B 小规模实验拆解后训练全栈，GRPO 正负两半、beta 汇率、验证器盲区、组基线失效、bf16 权重稀疏与 Muon 遗忘，结论随起点与设置翻转。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>同一机制在不同起点下结论翻转的实测集合：只压错在数学强先验下保住覆盖范围、在弱先验非数学任务上全灭；惩罚在组内无分歧时到不了梯度；权重稀疏是 bf16 网格效应。每个数字带设置、种子与保留条件，可迁移性判断有据。</p>
+<h2>核心结论</h2>
+<ul>
+<li>GRPO 二值奖励正半边等价于对自己正确采样的 SFT，负半边释放概率按原有信念流向其他 token；数学上只压错 pass@1 63→76、pass@256 保住 97，非数学 17% 起点只压错 3 种子全 0%。</li>
+<li>beta 是奖励与 KL 的汇率：20% 标签翻转让分数差 0.432→0.128，缰绳强约 3 倍；批次归一化抵消（0.289 对 0.282）。</li>
+<li>验证器错放 2%、真实解出率 1% 时约三分之二奖励流向错答案，早期训练学的是验证器盲区。</li>
+<li>整组奖励相同时优势全零，监控全抓扣 3 分仍有 2/8 运行锁定抄写；强制每组一个诚实答案后抄写率 62%→约 14%。</li>
+<li>pass@1024 可靠猜达到 66.7%（AIME 2024 无推理），大 k 锐化论证需查推理而非只看答案。</li>
+<li>单题 RL 可胜新鲜数据 2 倍也可毫无作用，挑题决定结果；早期增益多为格式学习。</li>
+<li>RL 权重稀疏主要是 bf16 网格加小学习率，fp32 下约 100% 权重改变；差距余下部分是更新大小与优势零均值的自我抵消（净位移比 0.24 对 0.44）。</li>
+<li>Muon 更新有效秩约 690 对 AdamW 约 470，相同数学进度遗忘 1.4 到 2 倍，学习率翻倍遗忘差约 4 倍。</li>
+<li>rollout 占 10B 以上模型 GRPO 的 70% 到 90% GPU 时间；MoE 采样器与训练器不一致 bf16 下 38% token 至少一层换专家，fp16 加路由回放差距小 70 倍以上。</li>
+<li>循环 Transformer 第二遍搅乱并重建答案（48%→8%→74%），固定 2 遍训练的模型多循环一遍崩到 4%。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>预训练与优化器</h3>
+<p>平均损失掩盖推理 token；跳过 cooldown 预训练损失略差但微调更好，RL 侧未验证。Adam 把每步移动量拉平到约学习率。</p>
+<h3>SFT 与 RL</h3>
+<p>SFT 只能教已写出的答案；只训动作的 SFT 让环境预测能力低于基座。RL 只需打分方法，策略、rollout、验证器、奖励四件套。</p>
+<h3>分数来源</h3>
+<p>奖励模型盲区导致奖励黑客，KL 缰绳的实际强度取决于奖励尺度与标签噪声，分数差上限 ln((1-p)/p)。验证器错误与漂移在训练早期主导信号。</p>
+<h3>分数变更新</h3>
+<p>优势等于分数减基线；PPO 的裁剪为多轮复用而生，LLM 设置大多单步即弃。GRPO 用组均值代 critic，丢掉校准过的自知信号。</p>
+<h3>token 层面</h3>
+<p>更新集中在模型犹豫的 token，熵最高 20% token 训练可追平全量。共享前缀优势抵消给出免费信用分配。损失平均方式决定长度压力方向，max_new_tokens 是未写下的奖励项。0/1 奖励每 rollout 至多 1 比特，on-policy 蒸馏把 RLHF 的 KL 参考换成教师。</p>
+<h3>数据量与权重</h3>
+<p>1-shot RLVR 的增益大半是格式与挑题运气。权重改变比例由精度网格、学习率与抵消共同决定，优化器形状改变改变比例与遗忘。</p>
+<h3>系统侧</h3>
+<p>异步 RL 批次过度代表短答案；采样器与训练器概率不一致偏差每次更新，MoE 路由翻转是离散跳变，路由回放与 fp16 修不同部分。</p>
+<h2>局限</h2>
+<p>实验以 0.5B 模型、单卡、1 到 3 种子为主，多处结论明确标注为猜测或单种子散布；rollout 占比为粗略估计非测量；Muon 遗忘仅 SFT 场景。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>测多样性数不同答案个数，不信平均 token 熵。</li>
+<li>奖励归一化抵消标签噪声对 beta 的隐形放大。</li>
+<li>追踪组全同频率，而非只看平均奖励。</li>
+<li>解出率按 rollout 是否被截断拆分，检查长度上限的隐形奖励。</li>
+<li>采样器与训练器一致性用 KL 差距量化，MoE 场景路由回放与 fp16 叠加。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
