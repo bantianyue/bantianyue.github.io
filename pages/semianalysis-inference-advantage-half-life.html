@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.270 SemiAnalysis:推理优化优势半衰期缩短,54天手调一天被Agent追平 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.270 SemiAnalysis:推理优化优势半衰期缩短,54天手调一天被Agent追平</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/gao_wenyao/status/2132020084352663977">https://x.com/gao_wenyao/status/2132020084352663977</a></div>
+<h1>No.270 SemiAnalysis:推理优化优势半衰期缩短,54天手调一天被Agent追平</h1>
+<ul>
+<li>原文链接：https://x.com/gao_wenyao/status/2132020084352663977</li>
+<li>收藏日期：2026-12-15</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化、AI Agent</li>
+<li>标签：Kernel 优化、AI Agent</li>
+<li>一句话要点：AI Agent 把追赶已知推理性能目标的成本压到一天量级，推理优化领先的保值期随之缩水，竞争轴线从写 kernel 上移到目标函数定义与框架可优化性，栈下层硬件决策反而更值钱。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>推理优化经济学的完整账本：追赶成本实测（54 天手调对一天 Agent）、领先价值算术（60 万美元对 14 万美元）、专用引擎悖论、目标函数归属、CUDA 护城河的正确测法、栈内决策逆转成本梯度。判断 Agent for Infra 投入方向与框架选型时可直接引用。</p>
+<h2>核心结论</h2>
+<ul>
+<li>追赶实测：从可运行的 DeepSeek-V4.1-Flash Blackwell 运行时出发，Agent 一天、几百美元 API 费用把 batch-size-1 解码速度大致翻倍，追平 SGLang 专门路径 54 天集体优化成果。</li>
+<li>领先价值：每天 10 万美元服务账单削减 10% 即每天省 1 万美元，领先两个月值约 60 万美元，领先两周只值 14 万美元；优化越通用商品化越快，绑定自有流量、拓扑与延迟目标的优化保值最久。</li>
+<li>专用引擎悖论：专用化边际成本趋近于零后，通用软件经济理由减弱；SGLang 与 vLLM 作为开源项目更占主导，跑原版的大规模部署更少，框架竞争轴线变成 Agent 理解、修改、验证与持续优化的难易。</li>
+<li>目标函数：优化器人人可得，目标函数私有；单用户解码速度目标会诱导少接请求，KV 缓存命中率 95% 到 96% 消除 20% 待预填充输入 token，存储与路由决策与注意力 kernel 同等重要。</li>
+<li>CUDA 护城河：正确指标是达到有竞争力性能的时间；同一 Agent 与预算下差距从 60% 闭合到 95% 用一周还是十八个月，决定生意形态；AMD GEAK 已在重写 SGLang kernel，编译器与性能分析器仍是 CUDA 强项。</li>
+<li>逆转成本梯度：tile size 可下午试一百个，并行策略可重新部署，容量比错误要数周重构，注意力架构错误要重训，带宽与机架功率错误要等下一代硅片与基建许可；软件迭代压缩后，上市时间由模型出现前的硬件决策决定，可编程性取舍反转。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>追赶的经济学</h3>
+<p>推理优化是 Agent 理想问题：搜索空间大、正确性可测、加速分钟级显现，约束只剩每天实验数，靠多开 GPU 解决；工程师上移为编码工作流与技能、塑造搜索空间、审查 Agent PR。</p>
+<h3>推理优化商品化的悖论</h3>
+<p>专用引擎领先被上游吸收是常态，但生产流量私有使各家服务栈在同一 Agent 下渐行渐远，开源引擎成为数千专有引擎的共同祖先，护城河转向流量到改进的转化速度。</p>
+<h3>谁决定优化什么</h3>
+<p>基准数字与用户体验可背离，目标与奖励定义成为推理工程重心；Agent 负载以缓存为主，SSD 配置、路由与 KV 淘汰决策进入核心。</p>
+<h3>CUDA 护城河还剩什么</h3>
+<p>Agent 帮助最大的加速器是调优人手不足者，产出上限由编译器、性能分析器、库与参考实现决定；测差距闭合速度而非静态基准。</p>
+<h3>改变主意的成本</h3>
+<p>栈内越往下决策越早、信息越少、逆转越贵；kernel 生产力 100 倍不改变流片、封装、验证与并网周期，硬件灵活性溢价上升。</p>
+<h2>局限</h2>
+<ul>
+<li>论证以经济学推演与单点实测为主，54 天对一天的对照来自单一模型与 batch-size-1 场景，未给出通用优化在生产 batch 与延迟约束下的复现数据。</li>
+<li>专用引擎分化、CUDA 差距闭合速度均为方向性判断，无量化预测区间。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>评估自有优化投入时用领先价值算术定价：日省金额乘以预计领先天数，通用优化按两周量级估，绑定自有流量的按更长估。</li>
+<li>框架选型加一条 Agent 可优化性指标：代码可理解性、验证闭环速度、单 kernel 替换与整轮计时便利度。</li>
+<li>目标函数评审前置：优化任务立项先写清延迟、吞吐、缓存命中与排队之间的兑换率，再放 Agent 跑。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
