@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MLC MegaVerify:任务分解检查GPU Megakernel,97个核找出52个bug · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>MLC MegaVerify:任务分解检查GPU Megakernel,97个核找出52个bug</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://blog.mlc.ai/2026/12/14/automated-checking-of-gpu-megakernels-with-task-decomposition">https://blog.mlc.ai/2026/12/14/automated-checking-of-gpu-megakernels-with-task-decomposition</a></div>
+<h1>No.261 MLC MegaVerify:任务分解检查GPU Megakernel,97个核找出52个bug</h1>
+<ul>
+<li>原文链接：https://blog.mlc.ai/2026/12/14/automated-checking-of-gpu-megakernels-with-task-decomposition</li>
+<li>收藏日期：2026-12-15</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、AI Agent</li>
+<li>一句话要点：Agent 把 megakernel 分解为任务与同步数据传输，MegaVerify 逐任务逐链接检查权限、竞态、死锁与数值，组合成覆盖全部调度的保证，97 个核找出 52 个 bug，降级核零性能损失。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>Agent 写核的速度已超过人工审查与动态检查的覆盖能力。MegaVerify 给出一条可落地的组合式检查路线：结构由 Agent 提出、正确性由检查器逐条验证，分解错误只让检查失败、不产生假保证。任务分解同时解决同步形式多样与检查成本爆炸两个 megakernel 特有难点，对 Agent for Infra 的核开发闭环有直接参考价值。</p>
+<h2>核心结论</h2>
+<ul>
+<li>分解三构造：任务（边界落在现有同步上、带参考函数）、任务间链接（give/take 交接访问权限，一份数据一个写者或多个读者）、链接契约库（每种同步形式一份契约，声明保证条件与降级指令）。</li>
+<li>检查分两半：任务内查权限、内部竞态、数值；任务间查权限守恒、take 与 give 配对、契约使用条件。向量时钟只覆盖任务一次运行的线程，访问历史在 give 后丢弃，成本近似线性。</li>
+<li>单次 CPU 执行覆盖全部调度：竞态判定只看程序顺序与同步定序；冲突访问要么在任务运行内、要么经链接交接，两半合起来全覆盖。两个假设：契约库外原子只累积结果或调度任务；全部 CTA 同时驻留。</li>
+<li>97 个核（82 转录自 FlashInfer/cuDNN Frontend/DeepGEMM/FlashMLA/FlashAttention/MiniMax Sparse Attention/DeepEP，15 从零写）、1,114 个检查配置，找出 52 个不同 bug（51 个核）。最大类异步操作未等待 20 个，缺 proxy fence 11，mbarrier 相位不匹配 7，线程间缺同步 7，内存使用中释放 6，越界读 1。</li>
+<li>检查性能：MegaMoE 148 SM、4,096 token、384 专家 8 分钟（475.2 秒）查完，不分解超过 20 分钟；FP8 MoE megakernel 分解后 1 到 2,048 token 用 33 到 93 秒，不分解 16 token 近 29 分钟。稀疏注意力、MLA 解码、FlashAttention-4 分解后快 2 到 21 倍。</li>
+<li>降级零开销：B200 上 92 个核 2,227 个配置，83% 与原核延迟差在 1% 内，96% 在 3% 内，查过的核可直接部署。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>两条路线与两个难点</h3>
+<p>路线一形式证明用于最终签核（TxVerify 在 Lean 中为 PTX 级核构建全符号证明），路线二开发期快速检查（TIRx Harness 的 Synccheck/Racecheck）。megakernel 难点一是同步形式多样：十几行 FP8 MoE 代码含 CTA 内 mbarrier、跨 CTA 异步写、全局计数器轮询三种交接，现有验证器的模式假设覆盖不了。难点二是成本爆炸：Racecheck 原型查每一对冲突访问，FP8 MoE 核 token 1 到 16 访问增 8 倍、时间增 94 倍近 30 分钟。</p>
+<h3>核心思想:任务分解</h3>
+<p>megakernel 高层结构清晰：协作任务加同步数据传输。分解后同步形式统一为数据传输、契约逐种表达；全局超线性检查变局部线性检查。结构埋在底层代码里静态分析难恢复，Agent 擅长从含义恢复结构；检查给定结构远易于推导，Agent 输出不进信任链。</p>
+<h3>如何分解</h3>
+<p>两阶段归约示例：partial_sum 任务写 B[i,j] 后 give Write 权限，final_sum 任务 take Read 权限再合并；计数器递增与轮询由 Counter 契约表达 give/take 的降级指令。权限语义是关键：交接的不是信号而是访问权限。</p>
+<h3>如何检查</h3>
+<p>CPU 逐指令执行一次记录全部访问与同步。任务内三查、任务间三查如上。向量时钟 C_t[u] 记录先行事件数，acquire 时逐项取最大值；冲突访问在 C_t[u] &lt; e 时判竞态。</p>
+<h3>两个 bug 案例</h3>
+<p>案例一：稀疏注意力解码中 prep warp 写元数据槽位，free 屏障只数 256 个 softmax 线程、漏 MMA warp，领先两项即覆写在读槽位。权限视角下 MMA 从不交回读权限，写读无序被报告；修复计数升到 256+32。案例二：split 0 线程 0 置标志，split 1 全部 128 线程轮询，线程 0 合并完即清标志，未开始轮询的 warp 永等。Counter 契约要求清标志在本轮全部 take 之后，违规被报告；修复单线程轮询加屏障汇合后清标志。</p>
+<h2>局限</h2>
+<ul>
+<li>保证只覆盖受测输入，不是全输入证明；全输入签核仍需路线一形式证明。</li>
+<li>两个执行假设：契约库外原子只累积结果或调度任务；全部 CTA 同时驻留。不满足的核不在保证范围内。</li>
+<li>分解需 Agent 逐核写出，97 个示例核的分解成本未量化；新同步形式需新增契约。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>权限式链接（give/take 交接读写权限）可移植到任何手写同步的核检查：把信号语义升级为权限语义，漏交回、重复释放、配对错误都变成可查的守恒违规。</li>
+<li>Agent 提结构、检查器验结构的分工模式适用于其它难静态分析的系统软件：结构提案不进信任链，错误只导致检查失败。</li>
+<li>向量时钟按任务运行局部化、访问历史随 give 丢弃，是把竞态检查成本从全启动降到线性的关键手法。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
