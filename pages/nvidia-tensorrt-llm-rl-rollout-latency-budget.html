@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.267 英伟达TensorRT LLM做RL rollout:延迟预算定配方 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.267 英伟达TensorRT LLM做RL rollout:延迟预算定配方</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://developer.nvidia.com/blog/nvidia-tensorrt-llm-delivers-fastest-mlperf-v6-1-rl-training-on-nvidia-vera-rubin/">https://developer.nvidia.com/blog/nvidia-tensorrt-llm-delivers-fastest-mlperf-v6-1-rl-training-on-nvidia-vera-rubin/</a></div>
+<h1>No.267 英伟达TensorRT LLM做RL rollout:延迟预算定配方,MLPerf三档规模最快</h1>
+<ul>
+<li>原文链接：https://developer.nvidia.com/blog/nvidia-tensorrt-llm-delivers-fastest-mlperf-v6-1-rl-training-on-nvidia-vera-rubin/</li>
+<li>收藏日期：2026-12-15</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程</li>
+<li>一句话要点：RL rollout 配方由训练器步时推导的延迟预算决定：预算内选每卡吞吐最高的聚合 TEP 或分离 DEP 布局，配合主机同步打包与分片权重重装，TensorRT LLM 在 MLPerf v6.1 GRPO 基准 56/64/1024 卡三档最快。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>把 RL 训练里 rollout 推理的优化目标讲清：不是单请求延迟，而是用最少 GPU 跟上训练器节奏。延迟预算三步推导、TEP 与 DEP 的曲线选择、预填充服务器越小越好，都是可迁移到自建 RL 系统的配方方法；四项主机侧优化给出量化收益。</p>
+<h2>核心结论</h2>
+<ul>
+<li>基准：MLPerf Training v6.1 新增 Qwen3.5 397B GRPO，约 10 步达到目标精度的时间为分数。56 卡 Vera Rubin 28.47 分钟，64 卡 Nebius 提交 24.82 分钟，56/64/1024 卡三档最快均为 TensorRT LLM rollout。</li>
+<li>时间构成：64 卡单条 rollout 约 140 秒，解码占一半以上，工具约 5%；全局批量每步 512 条轨迹，训练器等齐才开步，生成快于训练无收益。</li>
+<li>延迟预算：训练器步时与最大并发定预算；rollout 最多领先训练器四步（陈旧年龄），在途轨迹上限 5×512。塞不进预算就提并发上限，即加大批量或放宽陈旧限制。</li>
+<li>布局选择：聚合 TEP（张量并行注意力加专家并行）延迟低但费卡，分离 DEP（数据并行注意力加专家并行）每卡解码多请求时吞吐高；预算宽松选 DEP，预算紧选 TEP。56/64 卡用分离，1024 卡用聚合。</li>
+<li>预填充定容：最小能装权重加 KV 缓存的服务器是四卡；同为八卡，两台四卡比一台八卡上下文路径时间少 35%。两侧利用率压 70% 以下，增卡给收益大的一侧。</li>
+<li>主机同步打包：注意力数据并行每步多次同步打包成两次 all-gather，迭代快约 16%。</li>
+<li>TEP 主机开销：分段 CUDA 图使 64 卡聚合运行端到端降约 24%，Ray 多节点 all-reduce 使聚合 rollout 降约 11%。</li>
+<li>GDN 加速：GDN 层占 Qwen3.5-397B 四分之三层数，小算子受启动开销限制；融合加混合批量解码专用路径，中位主机时间降 16%–19%。</li>
+<li>权重重装：分片到分片 refit（nccl_reshard）专家直送目标卡，重装从约 21 秒降到 2.5 秒，降约 88%；重装原占每步约 4%。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>RL rollout 与在线服务的区别</h3>
+<p>目标从延迟 SLA 下的 token 吞吐变成训练时间；并发由配方定；智能体多轮约 30 次依赖调用，上下文 8k 涨到 30k，每轮新增约 1.4k token，前缀缓存命中约 96%；权重每步飞行中更新；输出还要带每 token logprob；与训练器和沙箱共享集群，主机 CPU 被争抢。</p>
+<h3>配方三步</h3>
+<p>第一步测步时与单 rollout 延迟定预算；第二步画每卡吞吐对 rollout 延迟曲线，按预算交点选布局；第三步定预填充服务器大小并平衡两侧负载，复核预算定最终配置。</p>
+<h2>局限</h2>
+<ul>
+<li>数字来自厂商提交与自选配置，跨引擎对比只给最快成绩，无同配置消融；1024 卡成绩未给具体时间。</li>
+<li>配方依赖 GRPO 基准的固定批量与陈旧上限，换批量、轨迹长度分布或奖励形态时预算推导要重做。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>RL 系统先测训练器步时定 rollout 延迟预算，再选布局与卡数，避免按在线服务指标配推理。</li>
+<li>预填充服务器取能装下的最小规格，多台小服务器优于一台大服务器。</li>
+<li>主机侧是 RL rollout 的主要优化面：同步打包、CUDA 图、算子融合、分片重装逐项量化。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
