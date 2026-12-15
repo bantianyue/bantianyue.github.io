@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.263 伯克利百万token Agent实测:Vera Rubin带宽翻2.4倍,集合通信延迟与SFU成新瓶颈 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.263 伯克利百万token Agent实测:Vera Rubin带宽翻2.4倍,集合通信延迟与SFU成新瓶颈</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://people.eecs.berkeley.edu/~krishna/kernel/memory-networks-2.html">https://people.eecs.berkeley.edu/~krishna/kernel/memory-networks-2.html</a></div>
+<h1>No.263 伯克利百万token Agent实测:Vera Rubin带宽翻2.4倍,集合通信延迟与SFU成新瓶颈</h1>
+<ul>
+<li>原文链接：https://people.eecs.berkeley.edu/~krishna/kernel/memory-networks-2.html</li>
+<li>收藏日期：2026-12-15</li>
+<li>星级：5⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化、Blackwell</li>
+<li>一句话要点：四卡 B300 实测 Inkling 2 Small 百万 token Agent 全轮次，解析估计 Vera Rubin：HBM 带宽 2.4 倍抬高批量解码上限，单请求卡 all-reduce 延迟 α，预填充卡 SFU，暂停逐出与预填充分离的账逐项算清。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>同一模型同一缓存尺寸下把生成、工具暂停、预填充三个时刻的瓶颈拆开实测，再用同一套比值框架推到下一代机柜。每个数字标注实测或估计、假设写明（链路均分、时钟反推），临界张量并行宽度 p*、SFU 脊点、盈亏平衡暂停三套可复用判据。</p>
+<h2>核心结论</h2>
+<ul>
+<li>解码上限 = 合计 HBM 带宽 / 一份缓存：四卡 B300 972 token/s，Rubin 估计 2,332；12 请求实测 588（61%）。容量同为 288 GB，能装缓存数不变；扫描时间 36 ms → 估计 15 ms。</li>
+<li>单请求每步 98 次集合通信、每次 9.2 kB，占步时 24%，中位延迟 10.1 µs，n½ 约 9.9 MB；NVLink 6 带宽帮不上解码 all-reduce。计数写一趟关键路径追平 B300 软件 Lamport 缓冲。</li>
+<li>临界 TP 宽度 p* = C/(Bα)：单层 B300 约 53 卡、Rubin 估计 22 卡；整步口径约 4.3 卡与估计 1.8 卡（单请求），12 请求时 22 卡。</li>
+<li>预填充注意力每指数 512 FLOPs；SFU 脊点 B300 FP8 为 467（张量核受限），Rubin 估计 1,080（FP32）/540（FP16），FP8 注意力 SFU 受限、FP32 估计 2.1 倍；LDTM.Sparsify 2:4 剪枝后 FP32 仍卡（估计 1.41 倍），BF16 仍张量核受限。</li>
+<li>同卡分块预填充把解码压到原速中位 6.3%，临时尖峰吃掉至少 7 份缓存池空间，12 槽封顶、约 19 槽的池用不满；预填充分离去掉两项，KV 传输机柜内估计 5.8 ms、跨机柜 43 ms，B300 实测 108 ms 仅占预填充 0.4%。</li>
+<li>暂停逐出盈亏平衡介于 r 与 N r：工具暂停中位 0.31 s（69,800 次），用户暂停中位 134 s。Rubin 逐出到 Vera 内存恢复估计 19.2 ms，平衡区间 19.2 ms–0.23 s，54.3% 工具暂停更长；CMX 恢复估计 345 ms（共享纵向汇聚链路串行），重算平衡 5.2 分钟。</li>
+<li>稀疏索引每步只读缓存约 3.5%：零拷贝 SM 读取 50.4 GB/s 喂不满 4 请求/卡，DMA 逐条目不到需求一半；Rubin NVLink-C2C 估计 450 GB/s 余量。</li>
+<li>LPX：256 颗 LP30、128 GB SRAM/机柜，一份百万 token 缓存占 26%，权重占 4 机柜；注意力与 FFN 分离每 token 跨 16 次、估计加 0.7 ms/步，滑动窗口也移走则 4.2 ms；稀疏索引模型最适合 SRAM 解码。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>机柜结构</h3>
+<p>72 GPU + 36 Vera CPU、18 计算托盘、9 NVLink 6 交换托盘；每 GPU 两芯粒 + 288 GB HBM4；Vera CPU 经 NVLink-C2C 连两卡、最高 1.5 TB LPDDR5X；外网卡全在 CPU PCIe 上，跨机柜缓存必穿 C2C；四级 G1 HBM / G2 Vera 内存 / G3.5 CMX / G4 集群存储。</p>
+<h3>解码上限与扫描时间</h3>
+<p>HBM4 引脚翻倍、每引脚快约五分之一；百万 token 时权重占单请求步字节 37%、12 请求 5%–21%。HBM 类芯片装 2–13 份缓存、扫描几十毫秒；SRAM/堆叠 DRAM 三分之一毫秒读完、至多 1.3 份。</p>
+<h3>集合通信延迟</h3>
+<p>α 由内存同步行程垫底：传统屏障加标志至少三趟，计数写一趟，Lamport 负零轮询一趟。NVLS 交换归约 4 KiB 无加速。掉队等待 314 µs/步对执行 1,071 µs/步，α 大头是集合通信本身。</p>
+<h3>SFU 与分数剪枝</h3>
+<p>预填充约 130 PFLOPs、75% 在全局层；实测注意力占预填充 GPU 时间 67%、集合通信 5.5%。FMA 模拟四分之一指数可把 FP16 推到平衡线下。剪枝发生在分数离 TMEM 时，不省 KV 加载。</p>
+<h3>预填充分离</h3>
+<p>预填充注意力每 token 时间随深度涨约 6 倍，KV 拷贝线性，传输相对预填充可忽略；短工具输出后续轮次可直接在解码服务器预填充。</p>
+<h3>暂停与逐出</h3>
+<p>直写副本须在暂停前流式写好；提前预测工具完成 19.2 ms 可藏住 Vera 恢复。Vera 内存每卡 750 GB 约装 86 份分片。</p>
+<h3>SRAM 解码</h3>
+<p>LP30 FP8 脊点 7.9 FLOPs/字节对 Rubin 估计 911；FP8 缓存下 Inkling 注意力计算受限。外部起草/注意力与 FFN 分离保目标缓存于 NVL72，预填充与解码分离把缓存推上 LPX。</p>
+<h2>局限</h2>
+<ul>
+<li>Rubin 全部数字是解析估计：链路均分、SFU 按 B300 反推时钟、α 假设不变；活服务器恢复与重叠未实测。</li>
+<li>单模型 Inkling 2 Small、单次运行多处单窗口计时；暂停分布来自自家 Claude Code 日志且不带工具类型。</li>
+<li>LPX 与 NVL72 链路延迟、CMX 介质速率、Rubin 时钟未公布，相关结论是代理估计。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>p* = C/(Bα) 判断张量并行宽度是否还有收益；整步口径把全部集合通信摊到全局层。</li>
+<li>SFU 脊点 = 张量核 FLOP/s ÷ SFU 指数速率，与注意力 4d FLOPs/指数比大小判预填充瓶颈。</li>
+<li>盈亏平衡暂停 r–N r 框架给 KV 逐出定价；槽位秒是统一货币。</li>
+<li>扫描时间（容量/带宽）给内存层级分类，解码步下限直接可比。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
