@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.265 NVIDIA TensorRT-LLM KV缓存压缩框架:NVFP4只压冷页,TriAttention解码间淘汰 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.265 NVIDIA TensorRT-LLM KV缓存压缩框架:NVFP4只压冷页,TriAttention解码间淘汰</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://nvidia.github.io/TensorRT-LLM/blogs/tech_blog/blog30_KV_Cache_Compression_in_TensorRT-LLM.html">https://nvidia.github.io/TensorRT-LLM/blogs/tech_blog/blog30_KV_Cache_Compression_in_TensorRT-LLM.html</a></div>
+<h1>No.265 NVIDIA TensorRT-LLM KV缓存压缩框架:NVFP4只压冷页,TriAttention解码间淘汰</h1>
+<ul>
+<li>原文链接：https://nvidia.github.io/TensorRT-LLM/blogs/tech_blog/blog30_KV_Cache_Compression_in_TensorRT-LLM.html</li>
+<li>收藏日期：2026-12-15</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：KVCache、NVFP4、TriAttention、TensorRT-LLM</li>
+<li>一句话要点：KV 缓存压缩移到前向外的稳定边界做，缓存管理器独占页所有权、attention 核不碰压缩页；NVFP4 冷页在拷贝内量化（4.5 bit/值），TriAttention 解码步间按预算淘汰生成 token。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>已有两条压缩路径都在前向内（活跃 KV 量化、稀疏注意力），而 KV 一生大部分时间在核外：等分块与解码步、工具停放、请求后保留、层级迁移。框架把这五阶段变成钩子，方法只重写所需阶段、带自己的核，运行时与缓存管理器不改。存储绑定融合（量化进卸载拷贝、反量化进上载拷贝）是关键系统设计：压缩搭乘传输带宽，不多加一遍。</p>
+<h2>核心结论</h2>
+<ul>
+<li>五阶段：预填充分块后、预填充后、解码步间、工具调用前后、请求后。阶段 1-3 走执行器迭代钩子，4-5 走缓存管理器跨请求路径；当前 TriAttention 实现阶段 3，NVFP4 冷页实现阶段 5 卸载部分。</li>
+<li>NVFP4 冷页：每值 0.5625 字节（FP16/BF16 为 2、FP8 为 1）；FP8 页缩小 43.75%、BF16 页 71.9%。只量化 attention K/V，混合层循环状态原样拷贝；目标与草稿缓存都覆盖。RoPE 部分默认量化，DeepSeek-V4 用 2FP4 存舍入误差，可选 skip_rope_quantization 保原精度。</li>
+<li>GLM-5.2 AgentX 回放：前沿十点吞吐/GPU 最高 +84%、P90 交互性最高 4 倍，平均 +21%/+92%；命中率升 5 到 34 个百分点。磁盘层增长场景完成请求 +64%、TTFT -48%（峰值）。命中饱和时磁盘服务占比 31%→19%（GLM-5.2）、14%→0%（Qwen3.5-397B-A17B），尾部 TTFT 约减半。</li>
+<li>精度：QDQ 往返不累积误差，第二次起与上一次距离为零；Qwen3.5-397B-A17B AIME25 90.0%（28% 页压缩）/90.2%（61%），MATH-500 在 0.4 个百分点内。</li>
+<li>TriAttention：免训练，离线按头校准 query 统计，每 beta 个生成 token 打分淘汰，prompt 不动，共享压实核打包归还页。Qwen3-8B 单 B200：批量 32 快 27% 到 60%，稠密批量 64 爆显存后扩到 128、达稠密峰值 2.7 倍；预算 8192 起精度在噪声内、解码 KV 缩 2 到 4 倍，4096 时小 7.9 倍、精度降约 5 个百分点。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>框架</h3>
+<ul>
+<li>配置块 kv_cache_compression_config 选 algorithm 与方法选项，每实例一个方法；工厂初始化时接线模块、校验块复用/投机解码/平台，不支持组合明确拒绝，管理器绑定 KVCacheManagerV2。</li>
+<li>KVCacheCompressionManager 继承 BaseResourceManager 且注册为最后：prepare_resources 触发阶段 1/3 钩子，update_resources 触发阶段 2/3，free_resources 触发阶段 4/5；管理器不持有页，不碰准入与记账。</li>
+<li>跨请求路径：KVCacheManagerV2 热表示摊在几个池、冷表示每页一个固定块，编解码器翻译；默认编解码器拼池，NVFP4 编解码器产出更小块。单块布局让主机/磁盘以基址加槽位乘大小寻址、一次拷贝整页、磁盘每页一次 I/O。</li>
+</ul>
+<h3>评估口径</h3>
+<ul>
+<li>GB300、分页 KV 管理器、块复用开；接受结果前用 /metrics 卸载上载字节计数与 Nsight Systems 确认页确实被压缩。比较对同硬件同构建未压缩配置，只差压缩设置。</li>
+<li>收益两来源：层级装更多前缀抬命中率，字节更少让卸载上载本身更快；命中率饱和后收益转到命中层级下移（磁盘到主机）。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
