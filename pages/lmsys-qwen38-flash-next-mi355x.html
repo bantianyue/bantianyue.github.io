@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.277 LMSYS在MI355X上跑Qwen3.8-Flash-Next:单卡每秒23.26万token,三处kernel病灶逐个修 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.277 LMSYS在MI355X上跑Qwen3.8-Flash-Next:单卡每秒23.26万token,三处kernel病灶逐个修</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.lmsys.org/blog/2026-12-08-qwen38-flash-next-mi355x">https://www.lmsys.org/blog/2026-12-08-qwen38-flash-next-mi355x</a></div>
+<h1>No.277 LMSYS在MI355X上跑Qwen3.8-Flash-Next:单卡每秒23.26万token,三处kernel病灶逐个修</h1>
+<ul>
+<li>原文链接：https://www.lmsys.org/blog/2026-12-08-qwen38-flash-next-mi355x</li>
+<li>收藏日期：2026-12-16</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、推理可观测</li>
+<li>一句话要点：单张 MI355X 用 SGLang 服务 Qwen3.8-Flash-Next，80 并发总吞吐 232,600 tokens/s、单 Agent P90 交互 391 tokens/s；三处病灶逐个修：QSA 解码网格太小让 240/256 个 CU 空转、HC 下投影八个 wave 重复算、RoPE 缓存 dtype 转换静默关掉融合索引器，低并发再用 FlyDSL 单体 kernel 把 48 层压到 13 次启动。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>三处病灶是同一类问题的三种形态：kernel 网格与硬件规模对不上。QSA 解码在 batch 8 只启动 16 个工作组，CU 利用率 5.4%；HC 混合的 wave 分工不拆 k，下投影被八个 wave 重复计算，指令数 4.5 倍于数学所需；dtype 检查失败让融合路径静默回退到 44 个 eager kernel，日志无任何提示。定位手段可复用：数工作组与 CU 利用率、数 MFMA 指令与预期对比、数每层 kernel 数与另一平台轨迹对比。剖析必须在实际服务的 batch 规模上做，只看 batch 128 会漏掉小网格空转。</p>
+<h2>核心结论</h2>
+<ul>
+<li>单卡 MI355X（TP1）InferenceX AgentX：80 个 Agent 总吞吐 232,600 tokens/s、P90 交互约 27 tokens/s/用户；单 Agent 吞吐 16,400 tokens/s、P90 交互 391 tokens/s/用户。24 到 80 并发区间追平或超过 B300，始终在 B200 曲线之上。MTP 3 步草稿，合成接受长度 2.32。</li>
+<li>架构：48 层 12 块，每块三层 GDN 加一层 QSA；36 层 GDN 固定循环状态，12 层 QSA 索引器选位置，24 查询头共享两 KV 头（维 256）；四条宽 2,560 残差流，HC 每层混两次；专家 MXFP4 量化，检查点约 116 GB / 288 GB HBM3E。</li>
+<li>QSA 解码 split-KV：batch 8 网格 16 到 176 工作组，CU 利用率 5.4% 到约 46%（batch 32 以上超 70%）；直接从 KV 缓存读省掉 67 MB 打包拷贝，整次调用 103 到 25.9 µs（4.0 倍）；QSA 注意力 GPU 时间份额 9.4% 到 2.8%；并发 16 中位交互提升 12.6%。</li>
+<li>HC 混合拆 k：MFMA 57,600 到 13,120（4.4 倍减少），权重带宽 0.43 到 1.6 至 1.8 TB/s，每次超连接 43.5 到 16.0 µs（2.7 倍）；并发 24 的 P90 交互提升 15.0%、吞吐提升 5.6%。</li>
+<li>RoPE 缓存保留 fp32：索引器准备每层 45 个 kernel 131.3 µs 到 3 个 kernel 16.6 µs（7.9 倍），回退每解码步约 2.3 ms（约占整步 20%）；并发 8 的 P90 交互提升 75%、中位首 token 时间下降 28%、吞吐提升 8.5%。代价是缓存多占 32 MB。</li>
+<li>FlyDSL 单体 kernel：四层块一次启动，48 层 13 次启动，单 Agent 验证步近 14 ms 到约 4 ms（3 倍以上），只在并发 1 与 2 开启。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>吞吐与交互速度</h3>
+<p>AgentX 回放带共享前缀长提示词与子 Agent 调用的多轮编程轨迹，每档并发跑一小时。高并发下预填充与缓存容量和解码同等重要，48 与 80 并发用 HiCache 卸载 KV 到主机内存；低并发靠层融合缩短验证步。交互速度依赖合成接受长度假设，低并发尤其敏感。</p>
+<h3>QSA 解码空转</h3>
+<p>Triton 预填充 kernel 按查询行乘 KV 头启动工作组，MTP 下两请求即 8 行、16 工作组，每个工作组独自走完 2,051 个选中位置，128 行才填满 256 个 CU；12 查询头填充到 16 后八个 wave 算同一份分数，每 32 位置发 144 条 MFMA 而只需 32 条。split-KV 按位置拆分、在线 softmax 归约合并部分输出 O、最大值 m、求和 l；batch 1 受每份最少 128 位置限制，利用率只有 8%。输入准备三 kernel（计数、偏移、拷贝打包）一并消除，FlyDSL 直接用 req_to_token 从缓存读 top-k 位置并跳过无效位。</p>
+<h3>HC 投影重复算</h3>
+<p>下投影 10,240 到 320、上投影 320 到 10,240，数学上各 6,400 条 MFMA。Triton 按整块 tile 分 wave 且不拆 k：上投影 8 tile 正好每 wave 一块，下投影每步 2 tile 被八个 wave 全算，下投影一处 51,200 条。拆分后下投影 20 tile 加 inject 1 tile，k 拆 32 份共 672 个单 wave 工作组，另 32 个算 RMSNorm 平方和（前步已算则跳过），归约合并 32 份部分结果；上投影 640 wave。融合版还折入每条残差流的 RMSNorm 与合并步 inject 投影。</p>
+<h3>dtype 静默回退</h3>
+<p>融合索引器要求 cos_sin_cache 为 fp32（const float*），HIP 上三处转换：初始化只在 CUDA 与 XPU 保 fp32、首帧 _match_cos_sin_cache_dtype 转查询 dtype、fallback_rotary_embedding 同样转换。任一触发即回退 eager，输出正确、日志无提示，靠数每层 kernel 数发现。修复后两融合 kernel 合计 10.7 µs：q_prep 做 RMSNorm 与 MRoPE 并写四 token 环形缓冲，k_compress 在缓冲填满时平均四键、归一化旋转后写压缩键缓存。eager 小 kernel 多为 2 至 5 µs 启动爬升，12 层累积约 1.4 ms。</p>
+<h3>单体 kernel</h3>
+<p>HIP graph 已吃掉启动开销，瓶颈是中间结果写 HBM 再读回。持久化 FlyDSL kernel 一次启动跑完整四层块，首块例外（嵌入、n-gram 历史、首层 GDN 一次，余三层第二次），其余 11 块各一次。</p>
+<h2>局限</h2>
+<ul>
+<li>每处改动各有独立基线与并发档位，收益不可直接叠加到图 1 的总成绩上拆分归因。</li>
+<li>交互速度依赖合成接受长度 2.32 的假设，真实接受长度不同则低并发数字随之变化；B300 低并发点未标明单卡还是四卡。</li>
+<li>结果为单卡、特定镜像与提交版本的测量，硬件、软件版本、设置与负载变化都会改变数字。</li>
+<li>split-KV 在 batch 1 利用率仍只有 8%，极低并发靠单体 kernel 而非网格拆分解决。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>剖析在实际服务 batch 上做：查网格大小与 CU 利用率，大 batch 满格会掩盖小 batch 空转。</li>
+<li>指令数对账：预期 MFMA 数与 rocprof-compute 实测对比，倍数异常直接指向 wave 重复计算。</li>
+<li>跨平台轨迹对比数每层 kernel 数，抓静默回退；dtype 检查类融合开关要审计所有转换路径。</li>
+<li>输入打包拷贝与注意力同量级时，直接从缓存按索引读，省掉整段中间缓冲。</li>
+<li>低并发瓶颈是中间结果往返 HBM，层融合单体 kernel 比继续压启动开销更有效。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
