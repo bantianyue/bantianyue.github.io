@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.275 英伟达SoloSpec:只训一个LoRA,冻结模型给自己当扩散草稿 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.275 英伟达SoloSpec:只训一个LoRA,冻结模型给自己当扩散草稿</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://nvlabs.github.io/SoloSpec/downloads/SoloSpec.pdf">https://nvlabs.github.io/SoloSpec/downloads/SoloSpec.pdf</a></div>
+<h1>No.275 英伟达SoloSpec:只训一个LoRA,冻结模型给自己当扩散草稿</h1>
+<ul>
+<li>原文链接：https://nvlabs.github.io/SoloSpec/downloads/SoloSpec.pdf</li>
+<li>收藏日期：2026-12-16</li>
+<li>星级：4⭐</li>
+<li>主题：推理可观测</li>
+<li>标签：推理可观测</li>
+<li>一句话要点：冻结自回归模型只训注意力与循环层投影上的 LoRA，打开双向起草、关掉因果验证，共享权重与前缀 KV 缓存，无独立草稿模型与草稿 KV 缓存；预测结转、LiteTree 树重排、期望接受长度损失、有损起草与单遍调度叠加，七个目标三张 GPU 上接受长度是最快已发布草稿的 1.3 到 2.3 倍，批 1 最高比自回归快 3.7 倍。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>自推测解码的完整配方：不做扩散预训练、不微调目标权重，把扩散式并行起草装进现成模型。机制层有结转与 LiteTree 两个新件，训练层有在线循环加期望接受长度损失，服务层有低精度拷贝、共享专家、稀疏注意力三条有损杠杆和单遍调度，全部在 SGLang 运行时、批 1、长上下文到 191K 输入下与已发布草稿同台实测。</p>
+<h2>核心结论</h2>
+<ul>
+<li>机制：权重冻结，只训 LoRA（部署 92M 到 402M 参数）；LoRA 打开、块内双向注意力一遍起草，关掉因果验证，输出分布严格不变；两遍共享权重、前缀 KV 缓存与循环状态，起草遍写缓存槽位、验证遍覆盖，无草稿 KV 缓存。</li>
+<li>适配位置：Gemma-4 四个注意力投影；Qwen3.8 的 Wo 与门控 delta 网输出投影；Qwen3.6 全部注意力与门控 delta 网投影；Nemotron-3.5 全部注意力与 Mamba 输入输出投影。专家、路由器、MLP、嵌入、LM 头不动。适配全部投影比只适配输出投影接受长度多 2% 到 12%。</li>
+<li>树验证：top-K 候选最优优先建树，8 到 32 节点，祖先掩码一遍打分，采样匹配遍历；固定块大小 8 节点接受长度加 3%、32 节点加 17%。</li>
+<li>LiteTree：2.5M 到 8.7M 参数的学到 2-gram 头，按父 token 重排 top-20 候选（温度、父条件 MLP 偏置、双线性嵌入交互），加 Gumbel 噪声对冲 w=0.5；预言机重排增益 9% 到 14%，LiteTree 拿回一部分，速度加 2% 到 11%，128K agent 提示加 5% 到 12%。</li>
+<li>预测结转：被拒后缀不丢弃，验证器 top-k（k=8 到 10）分布平移对齐下一块作软 token 输入，接受长度加 2% 到 4%，结转起草预测只有一半增益。</li>
+<li>训练：在线跑起草加验证循环，活跃集为已接受前缀加首个被拒位置，损失 λTV=2.7、λCE=0.3，去任一项掉 4% 到 6%；期望接受长度损失直接最大化连乘接受概率，秩 512 下比 TV 损失高 3%；秩 512 训练后 SVD 压缩胜过直接训部署秩。</li>
+<li>有损起草：起草遍占块时间短提示 34% 到 47%、128K 占 32% 到 39%；低精度拷贝（Qwen3.8 FP8 目标配 NVFP4 起草拷贝，无之慢 10%）速度加 5% 到 12%；块内共享专家（Nemotron-3.5 每层 128 选 6、Qwen3.6 256 选 8）加 13% 到 17%；稀疏注意力约 6K 键（sink 加最高分 64 到 128 个 tile 加最后 2048 token）128K 加 8% 到 35%、32K 稠密目标加 5% 到 10%。</li>
+<li>单遍调度：一遍前向验证一块同时起草下一块；复用两遍适配器为两遍速度 0.72 到 1.04 倍，专门训练最高快 43%（Qwen3.8 GB300 两遍 2.45、单遍 3.51）；单遍块成本为两遍块 0.44 到 0.77。</li>
+<li>结果：四主集合平均每个目标每张 GPU 最快无损方法（GB300 上 Qwen3.6 与 MTP 持平、Qwen3.8 仅单遍领先）；RTX 相对自回归 1.31 到 3.07 倍，为最快已发布草稿 1.15 到 1.37 倍，GB300 优势 1.20 到 1.45 倍，DGX Spark 1.09 到 1.32 倍；最高比最快已发布草稿快 45%，起草参数最多少 19 倍（Qwen3.8 101M 对 DFlash2 1.9B）。</li>
+<li>接受长度：非 MoE 目标 6.0 到 8.3，高于 DFlash2 与 DFlash 的 2.8 到 4.6；块成本非 MoE 2.0 到 2.8 个自回归步、MoE 3.2 到 3.7；128K agent 集接受 5.7 到 8.3，为最快已发布草稿 1.5 到 2.3 倍，吞吐高 11% 到 27%。</li>
+<li>对比：Qwen3.6 上解码比全量微调的 Clover 快 1.29 倍（训练 0.52B 对 35B）；Qwen3-8B 上比 Uno 快 1.32 倍、训练 token 约二百分之一；DiffusionGemma 上精度同自回归模式，长上下文比原生扩散解码快 1.2 到 1.7 倍，草稿训练生成 token 少约 220 倍、接受长度终值 11.7 对 9.5；循环模型 Inkling-2-Mini 起草只跑一遍循环核心，RTX 自回归 2.25 倍对 DSpark 1.80 倍。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>一个模型,两种模式</h3>
+<p>小批自回归解码受带宽限制，一遍处理 B 个位置比 B 步串行便宜。外部草稿加权重、kernel 与独立 KV 缓存。SoloSpec 冻结权重只训 LoRA：打开双向起草并复现冻结模型因果预测，关掉因果验证。起草写缓存槽位、验证覆盖，混合目标不动已提交循环状态。</p>
+<h3>树验证与LiteTree</h3>
+<p>top-1 之外建 8 到 32 节点候选树，祖先掩码一遍验证，采样匹配决定提交路径，每 token 采样自目标分布。单遍起草的边缘分布忽略父 token，预言机重排值 9% 到 14% 接受长度；LiteTree 树头加 Gumbel 对冲拿回一部分，只改提案不改验证。</p>
+<h3>预测结转与训练目标</h3>
+<p>验证器在被拒位置的 top-k 分布平移后作下一块软输入，接受长度加 2% 到 4%。在线训练在真实解码上下文上监督活跃集，TV 加交叉熵，期望接受长度损失按到达概率加权。块全 mask、学冻结分布、只监督活跃集，与块扩散训练三点不同。</p>
+<h3>有损起草,精确验证</h3>
+<p>加速比约等于接受长度除以起草加验证块成本。外部草稿靠小，SoloSpec 让整模型起草变便宜：低精度第二拷贝、块内共享专家路由、约 6K 键稀疏注意力，全部只作用于起草遍，输出分布不变。运行时 LoRA 与合并的取舍在显存：无量化时因子仅 0.19 GiB，有量化拷贝 13.6 GiB 时合并免费。</p>
+<h3>单遍调度</h3>
+<p>待定 token 与当前提案关适配器因果运行，B−1 行起草行开适配器并行起草下一提案，验证结果出来前下一块已起草好。复用两遍适配器靠结转训练的未提交输入泛化；专门训练再快一截。</p>
+<h3>结果</h3>
+<p>七目标三 GPU、SGLang 批 1、温度 1、128K agent 集输入 131K 到 191K。起草参数最多少 19 倍，接受长度 1.3 到 2.3 倍，速度每个目标每张 GPU 最快无损。开思考差距收窄但仍领先或接近。</p>
+<h2>局限</h2>
+<ul>
+<li>批大小变大后整模型起草遍越来越受算力限制，保住大批速度优势是后续方向；单遍适配器只训了 Qwen3.8 与 Gemma-4-31B 两个目标。</li>
+<li>块成本高于外部草稿（非 MoE 2.0 到 2.8 步对 1.3 到 1.5 步），靠接受长度翻倍取胜；GB300 上 Qwen3.6 与 MTP 持平、Qwen3.8 两遍落后。</li>
+<li>有损杠杆逐目标开关，低精度拷贝占显存（Qwen3.8 13.6 GiB），部署需逐目标调配置。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>冻结目标加 LoRA 双模式是给现成模型加并行起草的通用件：共享 KV 缓存、无草稿缓存、验证精确，适配全部注意力与循环投影、秩 512 训后 SVD 压缩。</li>
+<li>结转验证器分布、按父 token 重排树候选、期望接受长度损失，三件都只改提案侧，可移植到其他推测解码栈。</li>
+<li>有损起草三杠杆（低精度拷贝、共享专家、tile 级稀疏注意力且选择搭验证遍顺风车）适用于任何整模型起草方案。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
