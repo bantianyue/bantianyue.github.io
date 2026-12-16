@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.279 Voyage AI ilogs:剪层小模型加推测解压,LLM无损压缩快26倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.279 Voyage AI ilogs:剪层小模型加推测解压,LLM无损压缩快26倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://blog.voyageai.com/2026/12/15/way-faster-lossless-compression-with-llms/">https://blog.voyageai.com/2026/12/15/way-faster-lossless-compression-with-llms/</a></div>
+<h1>No.279 Voyage AI ilogs:剪层小模型加推测解压,LLM无损压缩快26倍</h1>
+<ul>
+<li>原文链接：https://blog.voyageai.com/2026/12/15/way-faster-lossless-compression-with-llms/</li>
+<li>收藏日期：2026-12-16</li>
+<li>星级：4⭐</li>
+<li>主题：推理可观测</li>
+<li>标签：Kernel 优化、AI Agent、推理可观测</li>
+<li>一句话要点：ilogs 把剪到 13 层的 Qwen3-0.6B 整数小模型与压缩引擎协同优化，语言模型概率配算术编码，拷贝、侧流与推测解压减少模型步数，自研 Triton 内核把编码搬上 GPU；在智能体日志与 Wikipedia 上比最强基线 paq8px -8 快 26 倍、压缩率高 1.4 倍，单张 GPU 几分钟压完 1 GB。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>语言模型做无损压缩的原理早就成立，卡点一直是速度：已有压缩器每 GB 几小时到几周。ilogs 的价值在把推理优化的整套工具箱（剪枝蒸馏、滑动窗口、推测解码、CUDA graph、整数推理）搬进压缩场景，并给出逐项消融，量化每一组优化的贡献。智能体日志是写多读少的新数据形态，这篇给出了它的存储账。</p>
+<h2>核心结论</h2>
+<ul>
+<li>结果：ilogs 评测集（PairLogs 6 次长编程会话加 enwik8 8 个切片，各约 1 MB，外推 1 GB）上，混合压缩比 12.6 倍（Wikipedia 8.2 倍、智能体日志 14.5 倍），1 GB 压缩加解压约 19.2 分钟。此前语言模型要每 GB 一天以上才打得过最强经典压缩器；10 倍压缩比处比能达到该压缩比的最快基线快 138 倍。只有 35B 的 llama-zip 压缩比更高，每 GB 要几周。</li>
+<li>模型：Qwen3-0.6B-Base 从 28 层剪到 13 层并在 59 亿 token（65 个来源，侧重智能体日志）上微调；另有 20 层长窗口版以速度换压缩比。四项速度优化：多数层只看最近 53 个 token、4,096 个 token 对一步编两个 token、权重激活缓存全整数、按归档头裁词表。换回原模型时间从 19.2 分钟涨到 349 分钟。</li>
+<li>引擎：模型前先移走便宜文本，JSON 压实与重复值上提、至少 48 token 的长重复变引用、时间戳与 UUID 等进 LZMA 侧流、探针决定 n-gram 混合与 LZMA 回退。解压用推测草稿：命令重复时拟上次后续至多 8 个 token，GPU 一次校验。输入切至多 16K token 分段、数千段并行解码填满 GPU。去掉整个引擎压缩比 12.6 降到 10.6、时间涨到 26.4 分钟。</li>
+<li>内核：自研 Triton 推理引擎胜过 vLLM，算术编码在 GPU 上做；每解压步一个 CUDA graph 加融合内核，草稿与概率表驻留 GPU，压缩分块流水线，固定 tile 形状加整数算术保逐比特一致。换回 vLLM 时间涨到 30.6 分钟、解压慢 1.94 倍。</li>
+<li>跨平台：整数算术使归档在所有操作系统逐字节相同，M5 Max 上 7 个用例（代码、多语言、64 MB 智能体日志）与 H100 完全一致；M5 Max 约慢 11 倍，仍快于同机 paq8px。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>需求侧</h3>
+<p>HuggingFace 事件中 OpenAI 报告的智能体日志约为全部 Wikipedia 文本的 10,000 倍，审计要求留存，存储成本成为硬约束。Hutter 奖式单文件过拟合不适合现代规模，需要可泛化的大语言模型压缩。</p>
+<h3>增益分布</h3>
+<p>增益主要在智能体日志，Wikipedia 上赢速度多于压缩比；数值型 Loghub 上不如专用日志压缩方案。仍远慢于 gzip，只适合压缩比压过算力成本的写多读少场景。</p>
+<h3>消融读数</h3>
+<p>模型组贡献最大（换回原模型 18 倍时间），引擎组主要保压缩比（去掉后智能体日志 14.5 降到 11.6），内核组主要保解压速度。长重复拷贝是引擎内单项最大贡献（去掉后压缩比降 1.2）。</p>
+<h2>局限</h2>
+<ul>
+<li>比经典压缩器慢，无 GPU 时更明显，定位是写一次不常读的数据。</li>
+<li>压缩比不含 400 MB 模型本身，固定成本靠数据量摊薄。</li>
+<li>只做文本，图像、音频、数值日志不适用。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>推测解码搬到解压：草稿来自历史重复而非小模型，几乎零成本。</li>
+<li>整数推理换跨机器逐比特确定性，浮点批大小相关性被整类消除。</li>
+<li>先用便宜方法（引用、侧流、LZMA）移走简单文本，再让模型只编剩下的部分。</li>
+<li>词表按归档实际出现的 token 裁剪，输出层只对出现过的 id 打分。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
