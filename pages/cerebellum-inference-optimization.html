@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.272 Cerebellum用Agent优化推理:FP8加草稿模型,每token成本降34%到49% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.272 Cerebellum用Agent优化推理:FP8加草稿模型,每token成本降34%到49%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/suhaaspk/status/2132865341222977625">https://x.com/suhaaspk/status/2132865341222977625</a></div>
+<h1>No.272 Cerebellum用Agent优化推理:FP8加草稿模型,每token成本降34%到49%</h1>
+<ul>
+<li>原文链接：https://x.com/suhaaspk/status/2132865341222977625</li>
+<li>收藏日期：2026-12-16</li>
+<li>星级：4⭐</li>
+<li>主题：推理可观测</li>
+<li>标签：Kernel 优化</li>
+<li>一句话要点：定制写作模型（Qwen4-35B-A3B rank-16 LoRA 合并）两组生产负载由 AI Agent 几小时优化：FP8 权重加草稿模型使交互负载每百万输出 token 从 5.06 降到 3.02 美元（降 40%）、批处理从 0.94 降到 0.62 美元（降 34%），B200 上降 49% 与 39%；微调不伤 MTP/DFlash2 接受率。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>同一模型、两组截然不同的负载目标（延迟达标率对吞吐）下逐项手段的完整账本：每项单独加入的成本变化、叠加后的总账、换卡对照。结论可直接迁移：FP8 权重普适、草稿选型随负载翻转、服务器参数在噪声内、拆卡更贵。微调后原厂草稿接受率不掉，是定制模型部署推测解码的关键证据。</p>
+<h2>核心结论</h2>
+<ul>
+<li>对象：Qwen4-HyperAlignment，Qwen4-35B-A3B 上 rank-16 LoRA 已合并；SGLang 在 Modal，基线单 H200 BF16，4.99 美元/小时。</li>
+<li>负载 A 交互写作助手：1,500 token 系统提示加 100 到 1,500 输入、输出至多 1,024、随机到达每 2 分钟 20 秒 3 倍突发；目标首 token 不超过 500 ms、p95 间隔不超过 30 ms、无超过 250 ms 停顿，三者全满足才计数，指标为 95% 达标时请求/秒。</li>
+<li>负载 B 批处理改写：输入 4,000 到 24,000、输出 500 到 2,000、在飞数固定、10 分钟内完成，指标为每 GPU 小时输出 token。</li>
+<li>FP8 权重：A 降 21% 到 4.02 美元，B 降 17% 到 0.78 美元，两组都稳吃。</li>
+<li>FP8 KV 缓存：A 无影响（3.99 美元），B 小降，叠加后 0.75 美元（累计降 20%）。</li>
+<li>草稿模型：DFlash2 对 A 最好（单独降 25%，叠加到 3.02 美元、累计降 40%），对 B 只降 2%；MTP 对 B 最好（单独降 17%，叠加到 0.62 美元、累计降 34%），对 A 不稳定（0 到降 13%）。</li>
+<li>前缀缓存：A 有效，关掉贵 7%；B 无影响。SGLang 默认开启。</li>
+<li>服务器设置（prefill 分块、请求上限、显存份额）：两组都在噪声内。</li>
+<li>硬件：2 张 H100 代替 1 张 H200 更贵（A 贵 85%，B 在 64 在飞时贵 35%）；B200 单独降 A 15%、B 24%，叠加后 A 带 DFlash2 为 2.57 美元（降 49%）、B 不带草稿 0.57 美元（降 39%）；RTX PRO 6000 A 贵 32%、B 无收益；动态 LoRA 加载不起来。</li>
+<li>吞吐对照：A 达标请求/秒 1.39 到 1.87 到 2.41（H200），B200 为 4.63；B 输出 token/秒 1,473 到 1,855 到 2,243（H200），B200 为 3,667。</li>
+<li>微调不伤草稿：MTP 每遍 token 数微调对基座 1.80/2.39/2.77/3.14 对 1.80/2.40/2.79/3.01（猜 1 到 4）；DFlash2 块 2 到 8 时 1.77/2.39/2.76/3.08/3.53 对 1.77/2.29/2.66/2.88/3.26，微调略高。温度 0.7、120 提示、8 流、单 H200。</li>
+<li>解码吞吐：无草稿 587 token/秒，MTP 猜 4 为 1,084（1.85 倍），DFlash2 块 8 为 1,189（2.03 倍）；生产负载下草稿收益收窄到 1.2 到 1.3 倍。</li>
+<li>FP8 质量：40 提示风格检查，无任务评测；平均回答长度基座 918 字符、微调 BF16 599、微调 FP8 573；直接回答开头比例 40%、67.5%、70%，FP8 未冲掉微调风格。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>目标与做法</h3>
+<p>差异化来自按客户需求优化；先把负载目标写死（延迟三目标同时满足才计数），再让 Agent 在手段表上搜索，几小时完成。</p>
+<h3>技术手段</h3>
+<p>手段表：FP8 权重、FP8 KV 缓存、MTP 与 DFlash2 两种草稿、前缀缓存、服务器设置、换 GPU。逐项单独测，再叠加，避免把噪声当收益。</p>
+<h3>结果</h3>
+<p>叠加顺序即收益排序：FP8 权重第一刀，草稿第二刀，KV 缓存只在长输入批处理值回票价；换 B200 是第三刀但要付卡价。</p>
+<h3>微调会不会弄坏草稿</h3>
+<p>不会。LoRA 合并后权重分布变化不足以降低草稿接受率，原厂 MTP 与独立 DFlash2 都可直接用，定制模型不必自训草稿。</p>
+<h3>FP8质量</h3>
+<p>只有小样本风格检查，任务质量未评测；引用 FP8 降本时须自带质量验证。</p>
+<h2>局限</h2>
+<ul>
+<li>单模型单基线：35B-A3B MoE、单 H200 基线，结论迁移到稠密模型或更大规模需重测。</li>
+<li>FP8 质量只有 40 提示风格检查，无任务评测。</li>
+<li>草稿轻负载 2 倍、生产负载 1.2 到 1.3 倍，成本账按生产负载算才成立。</li>
+<li>Agent 搜索过程与试错次数未公开，只给了结果表。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>先写死负载目标与计数口径（达标才计数），再做手段搜索，否则优化会朝错误方向省钱。</li>
+<li>手段逐项单独测加叠加测，服务器参数类先验噪声水平，避免把噪声写进配置。</li>
+<li>草稿选型按负载分开定：低并发延迟敏感选块草稿，高并发吞吐选内置 MTP。</li>
+<li>定制 LoRA 模型直接试原厂草稿接受率，多数情况下不必自训草稿。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
