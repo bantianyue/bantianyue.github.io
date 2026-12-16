@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.278 Cerebellum需求优先专家加载:DeepSeek冷启动首token快3到5.5倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.278 Cerebellum需求优先专家加载:DeepSeek冷启动首token快3到5.5倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/sahilmdkr/status/2132968434325430741">https://x.com/sahilmdkr/status/2132968434325430741</a></div>
+<h1>No.278 Cerebellum需求优先专家加载:DeepSeek冷启动首token快3到5.5倍</h1>
+<ul>
+<li>原文链接：https://x.com/sahilmdkr/status/2132968434325430741</li>
+<li>收藏日期：2026-12-16</li>
+<li>星级：4⭐</li>
+<li>主题：MoE 架构</li>
+<li>标签：MoE 架构、推理可观测</li>
+<li>一句话要点：Paged Experts 把 GPU 显存当主机内存缓存之后再推一层，主机内存当存储卷缓存：从空开始，token 路由到缺失专家才按需从存储读入（17.9 MiB，31 到 43 毫秒），其余专家 16 线程后台填充；首 token 只触及 13% 专家，冷启动首 token 从 294 到 580 秒降到 102 到 136 秒，快 2.9 到 5.5 倍。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>冷启动是定制模型缩到零的真正门槛：Paged Experts 解决了单卡装下 475 GiB 的问题，但 12 到 18 分钟唤醒让闲置成本消不掉。Demand-First Expert Loading 的关键实测是首 token 的专家触及率只有 13%（含整段提示的并集），远低于全量加载的假设，于是加载顺序可以按需求重排而非按文件顺序。加载器三处优化同样可复用：safetensors 只读头、GIL 下小张量别用线程池、后台读别阻塞引擎内存路径。</p>
+<h2>核心结论</h2>
+<ul>
+<li>三层内存：HBM 141 GB、4.8 TB/s；主机 DRAM 560 GiB、PCIe 约 53 GB/s（慢约 90 倍）；网络存储 1 到 4 GiB/s。全新加载先把全部权重读进主机内存才接首请求，12 到 18 分钟冷启动大半花在这里。</li>
+<li>需求量实测：空主机内存加关后台加载，短提示首 token 时读入 1,973/15,360 个专家（13%，34 GiB/269 GiB）；100 token 后 36%，1,500 token 后 72%。单 token 读 1.6% 专家，提示并集把首 token 触及率抬到 13%。</li>
+<li>机制：主机内存从空开始，每层为全部 384 个专家预留 pinned 内存不预读；缺失专家按需从存储读入，17.9 MiB 一次 31 到 43 毫秒；后台填充至多 16 线程持续带入其余专家，模型构建期即开始，补齐后状态与全新加载相同。Engram 表按 256 行块同法加载，补齐前写入速度约减半。计算的字节与路径不变。</li>
+<li>加载器三修复：列检查点只读 safetensors 头，不再读全 381 GiB（省 2.5 到 4 分钟）；92,000 个小张量从 32 线程池改主线程，避开 GIL 互相等待（省约 110 秒）；后台读移到不阻塞引擎内存工作的路径。458 GiB 后台填充从 2 到 8 分钟降到 55 到 80 秒（快存储主机）。</li>
+<li>对照结果：us-south 294 秒到 103 秒（2.9 倍）、580 秒到 105 秒（5.5 倍）；us-east 437 秒到 136 秒（3.2 倍）、403 秒到 102 秒（4.0 倍）。475 GiB 模型冷启动从 10 分钟以上降到约 2 到 3 分钟，已在 Cerebellum Cloud 上线，DeepSeek V4.1 Flash 微调单张 H200 运行。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>全新加载的等待</h3>
+<p>引擎启动先全量读入主机内存再接请求，第一个请求等每一个字节，尽管 token 只读一小部分。存储读速 1 到 4 GiB/s 是冷启动下限的决定项。</p>
+<h3>触及率曲线</h3>
+<p>首 token 13%、100 token 36%、1,500 token 72%：触及率随生成长度单调涨，后台填充必须在触及率追上之前补齐大部分专家。填充 55 到 80 秒对首 token 102 到 136 秒的量级关系说明填充与作答重叠是成立的。</p>
+<h3>两层缓存</h3>
+<p>GPU 显存缓存主机内存（Paged Experts），主机内存缓存存储卷（Demand-First）。每层预留 pinned 内存使按需读入是定址写入而非分配，缺失读 31 到 43 毫秒摊在 token 路径上。</p>
+<h2>局限</h2>
+<ul>
+<li>数字来自短提示与特定主机存储速度，存储慢时按需读与填充都会拉长；长提示首 token 触及率更高，收益缩小。</li>
+<li>Engram 表补齐前写入速度约减半，长答案在填充完成前的吞吐打折未给完整曲线。</li>
+<li>对照只有四组同主机数据，方差与存储速度分布未展开。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>加载顺序按需求重排：先量触及率曲线，再决定预读集合与后台填充速率。</li>
+<li>safetensors 只读头列张量；GIL 场景小对象加载用主线程不用线程池。</li>
+<li>缓存层级思想可逐层下推：每一层只为下一层做需求驱动的预取与填充。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
