@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.274 LMCache跨节点KV缓存:RDMA对等命中快4.4到6.2倍,TCP稠密模型慢6倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.274 LMCache跨节点KV缓存:RDMA对等命中快4.4到6.2倍,TCP稠密模型慢6倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://blog.lmcache.ai/en/2026/12/15/p2p-peer-or-recompute/">https://blog.lmcache.ai/en/2026/12/15/p2p-peer-or-recompute/</a></div>
+<h1>No.274 LMCache跨节点KV缓存:RDMA对等命中快4.4到6.2倍,TCP稠密模型慢6倍</h1>
+<ul>
+<li>原文链接：https://blog.lmcache.ai/en/2026/12/15/p2p-peer-or-recompute/</li>
+<li>收藏日期：2026-12-16</li>
+<li>星级：4⭐</li>
+<li>主题：推理可观测</li>
+<li>标签：推理可观测</li>
+<li>一句话要点：对等命中成本等于查找加网络拷贝加内存到 GPU 拷贝，与重算比大小决定 P2P 是否值得；RDMA 下对等命中全胜（最重负载快 4.4 到 6.2 倍），TCP 下单服务器约 2.3 GB/s 的软件上限让稠密全注意力模型在全部测试中慢于重算，滑动窗口与混合模型靠少拷字节在长提示轻负载时赢、负载一高翻盘。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>跨节点 KV 缓存共享的第一份带公式的实测账本：两节点各八张 H200、四个注意力类型模型、1.2k 到 30k token、1 到 32 并发，RDMA 与 TCP 两条路径同台对照。公式偏差 5% 以内，部署规则可以直接套用；TCP 静默回退、模型路径不一致导致 0% 命中、冻结对等节点拖慢全部请求三个生产坑都有量化数字。</p>
+<h2>核心结论</h2>
+<ul>
+<li>公式：对等命中时间约等于查找时间加字节数除以网络带宽加字节数除以内存到 GPU 带宽，小于重算时间才赢；Qwen3-8B 单请求时 10 Gb/s 绑定网卡偏差 5% 以内，高速 TCP 网卡偏差 3% 到 15%。</li>
+<li>两个输入随负载漂移：网络带宽被并发拷贝摊薄，重算时间随 GPU 忙碌增长（Qwen3-8B 约 7k token 重算从单请求 0.22 秒到 32 请求 2.87 秒）；字节数不随负载变，只取决于模型与提示长度。</li>
+<li>拷贝字节决定胜负而非存储字节：窗口层只拷最后一个窗口，Gemma 约 25k token 每 token 存 336 KB 只拷 29 KB（少 11 倍）；Qwen3-8B 每 token 拷 144 KB，gpt-oss 约 24 KB。</li>
+<li>打平带宽（单请求）：Qwen3-8B 约 1.2k token 需 21.6 GB/s、约 30k 需 4.5 GB/s；Qwen3.8-27B 约 0.8 到 1.0；gpt-oss-20b 0.5 到 2.4；Gemma-4-12B 12.2 到 0.6。TCP 单服务器约 2.3 GB/s，Qwen3-8B 在 30k token 仍需约两倍。</li>
+<li>查找项：命中约 12 毫秒，未命中每对等节点约 2 毫秒；v0.5.9 起并行询问全部对等节点，不再随节点数增长（未实测）。</li>
+<li>RDMA：Qwen3-8B 约 7k token 命中搬约 1 GB，首 token 约 72 毫秒，网络 6 到 8 毫秒不到 10%，查找约 12 毫秒，内存到 GPU 拷贝约 25 毫秒；单请求约 1.2k token 快 1.1 到 2.7 倍，约 30k 快 4.6 到 11 倍；1 到 32 请求重算慢 13 倍、RDMA 命中只慢 4 倍，16 请求快 6 倍、32 请求快 5.1 倍；读取方端到端约 41 GB/s 封顶。</li>
+<li>TCP：同样 1 GB 首 token 约 570 毫秒，网络占约 75%；Qwen3-8B 单请求全部长度慢 1.9 到 2.7 倍，16 请求慢 6 倍；其余三模型约 30k token 分别快 2.5、2.0、1.8 倍，但约 7k token 在 8 到 24 在飞时占重算时间 61% 到 157%，gpt-oss 从赢变输；10 Gb/s 绑定 24 请求中位数 9.7 秒对重算 1.3 到 1.4 秒。</li>
+<li>更多对等节点帮不了 TCP：每条拷贝带宽约等于持有方与读取方两个份额的较小者，TCP 两上限都约 2.3 GB/s；两读两持总带宽 3.83 GB/s 对 RDMA 约 83 GB/s；分配不均，同一持有方两读取方中位数 4.0 与 6.6 秒。</li>
+<li>TCP 上限在软件：400 Gb/s 网卡只用约 5%（2.1 到 2.4 GB/s），八进程合计 15.6 到 16.6 GB/s；每服务器一个传输线程，CPU 剖面 99.7% 采样在该线程，每字节拷两次（UCX 与内核各一次），24% 轮询、25% 拷入 UCX 缓冲区、11% 内核页准备；RDMA 同线程零拷贝、76% 轮询；Python 线程不碰字节，GIL 不是瓶颈。</li>
+<li>改进空间：调大 TCP 分段（全节点一致，否则读取方崩溃）吞吐平均加 21%；零拷贝发送与减少轮询各估计加 25% 到 30%，八个传输代理估计达约 16 GB/s，届时 Qwen3-8B 约 5k token 起 TCP 可赢、约 1.2k 仍需约 22 GB/s；MLA 模型预测 TCP 表现好，未测。</li>
+<li>三个生产坑：模型加载路径不同使缓存键不匹配、命中率 0% 且双方看似健康（离线模式须全节点同一本地路径）；L1 太小使 Gemma 命中率 0.73 且无报错；冻结对等节点让每个询问请求在每个节点多花 3 秒直到 coordinator 32 到 57 秒后移除，v0.6.0rc1 起探测间跳过无响应节点、每次中断约一次查找等待；coordinator 停 2 分钟只是正常重算，重启约 45 秒命中恢复；空闲 15 小时首请求不慢。</li>
+<li>部署规则：先确认流量真走 RDMA（rail_check.sh 对比计数器查 TCP 回退）；RDMA 启用；TCP 加稠密模型关闭；TCP 加混合或滑动窗口长提示轻负载可赢但须按真实并发实测；短提示加 TCP 预期输；只有 10 Gb/s 以太网关闭；分块保持默认 256 token（gpt-oss 每块 9 MB 用 1,024 快 26%，Qwen3-8B 37 MB 与 Gemma 86 MB 变慢）；L1 按自有提示加取回量定（50 加 30 需约 80 GB），盯 l1_oom 与 l1_contended 计数。</li>
+<li>自动选择两条路：LMCache 内部每请求决策（查找后比较三段和与 0.8 倍重算时间，缺查找后策略钩子、按对等节点带宽标签、持有方在飞拷贝数报告）与外部控制器下发简单规则；按对等节点带宽标签对两者都必要。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>负载一变,胜负翻转</h3>
+<p>gpt-oss-20b 约 7,000 token、两节点 TCP 共享：8 在飞取缓存快 1.6 倍，24 在飞反而慢于重算。缓存没变，变的是每条拷贝分到的带宽份额。LMCache 现在加载每个对等命中，RDMA 无妨，TCP 稠密模型最高慢 6 倍，且 P2P 可能静默跑在 TCP 上。</p>
+<h3>测量方法</h3>
+<p>多进程模式，lmcache server 经 coordinator 发现、NIXL over UCX 拷贝。两节点各八张 H200、每实例一张卡、每节点八张 400 Gb/s RDMA 卡加 2×10 Gb/s 以太网绑定；vLLM 0.32.0、NIXL 1.5.2、LMCache dev 提交 3bfa771a（已含于 v0.5.8）。四模型四种注意力：Qwen3-8B 稠密全注意力、Qwen3.8-27B 混合线性注意力、gpt-oss-20b 半数层 128 token 窗口、Gemma-4-12B 多数层 1,024 token 窗口。提示约 1.2k 到 30k token、1 到 32 在飞、1 到 4 对等节点，含分块与三种故障测试；客户端中位数；一节点有其他作业，收益偏保守。</p>
+<h3>盈亏平衡是一个求和</h3>
+<p>三段成本求和与重算比较。带宽与重算时间随负载变，字节数由注意力类型与提示长度定。打平带宽表显示 Qwen3-8B 全部长度超过 TCP 单服务器能力，其余三模型长提示低于。短提示比预测更差：Qwen3.8 约 1.2k token 拷约 60 MB 只有约 0.5 GB/s，慢 1.4 倍而预测为赢。</p>
+<h3>RDMA 下网络几乎不要钱</h3>
+<p>网络项不到首 token 时间 10%，大头是查找与内存到 GPU 拷贝及其余 vLLM 工作。负载拉大 RDMA 优势：重算慢 13 倍对命中慢 4 倍。</p>
+<h3>TCP 下负载说了算</h3>
+<p>网络占约 75%。单请求按注意力类型分化，负载上升后 TCP 命中慢 22 倍对重算 13 倍。更多对等节点不增总带宽，份额规则与不均分配都有实测。</p>
+<h3>400 Gb/s 网卡只用了 5%</h3>
+<p>单传输线程加每字节两次拷贝是上限，剖面数字齐全；加 worker、加网卡都不解决问题（UCX 只为 RDMA 跨卡拆分）。分段调大加 21%，其余改进为估计值。</p>
+<h3>两次静默未命中与一个冻结的对等节点</h3>
+<p>路径键不匹配、L1 太小、冻结节点 3 秒惩罚，均为无报错或误导性健康状态；修复版本与量化效果已给出。查找优化（跳过 L1 已覆盖分块的 L2 查找）使每对等节点键数 128 降到 13，查找快 20% 到 37%。</p>
+<h3>部署指南</h3>
+<p>十行情形对照表加三个监控指标：l0_l1_load_throughput、num_inflight_l2_loads、l2_load_throughput（按适配器类型不按对等节点）、l2_prefetch_failure 的 l1_oom 与 l1_contended 两种 reason。</p>
+<h3>从手工规则到自动选择</h3>
+<p>手工规则按部署选一个答案，正确答案随负载变；当前唯一带宽指标是读取方过去拷贝的总数。内部每请求决策与外部控制器两条路，共享同一公式与按对等节点带宽标签需求。</p>
+<h2>局限</h2>
+<ul>
+<li>MLA 模型（DeepSeek、Kimi）只预测未测；并行查找（v0.5.9）未实测；读取方 41 GB/s 封顶原因未直接测；TCP 分配不均原因未找到。</li>
+<li>零拷贝、减少轮询、多传输代理的收益是估计而非实测；分块界限只测三个模型。</li>
+<li>一节点有其他作业，数字偏保守但也引入噪声；对等节点最多 4 个，规模外推未验证。</li>
+<li>0.8 倍重算时间的自动决策阈值是提案，未验证。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>部署前先验流量路径：用计数器对比确认 RDMA 真在用，TCP 回退是静默的。</li>
+<li>用公式做容量估算：拷贝字节每 token 乘提示长度，除以实测带宽，与重算时间比较；注意用拷贝字节而非存储字节。</li>
+<li>并发实测不可省：单请求结论在 8 到 24 在飞之间即可翻转。</li>
+<li>模型路径一致性写进部署检查：离线模式全节点同一本地路径，同一模型名。</li>
+<li>L1 按自有加取回总量定，并监控 l1_oom 与 l1_contended。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
