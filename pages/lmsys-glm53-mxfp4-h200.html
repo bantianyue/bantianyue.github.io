@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.287 LMSYS在H200上跑智谱GLM-5.3-Flash-MXFP4:显存省四成,吞吐双涨 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.287 LMSYS在H200上跑智谱GLM-5.3-Flash-MXFP4:显存省四成,吞吐双涨</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.lmsys.org/blog/2026-12-16-glm53-mxfp4-h200">https://www.lmsys.org/blog/2026-12-16-glm53-mxfp4-h200</a></div>
+<h1>No.287 LMSYS在H200上跑智谱GLM-5.3-Flash-MXFP4:显存省四成,吞吐双涨</h1>
+<ul>
+<li>原文链接：https://www.lmsys.org/blog/2026-12-16-glm53-mxfp4-h200</li>
+<li>收藏日期：2026-12-17</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、MoE 架构、Kernel 优化</li>
+<li>一句话要点：MXFP4 把路由专家压到每元素 4.25 bit，H200 上以 W4A8 展开计算，省下的显存变成 KV 容量、两个 TP2 预填充实例与更高解码并发，八卡输入 55,874 tok/s、输出 14,675 tok/s。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>H200 没有原生 FP4 矩阵乘，MXFP4 在这代硬件上只有存储收益，没有计算收益。收益能否兑现，取决于执行路径与部署形态：展开权重会不会吃掉带宽，省下的显存能不能换成更大的 KV 池和更合适的并行切分。这篇给出了完整的兑现链条与每一步的实测增量。</p>
+<h2>核心结论</h2>
+<ul>
+<li>量化配方：全部路由专家（含 MTP 层）MXFP4 E2M1，沿 K 每 32 个元素一个 E8M0 scale，平均 4.25 bit/元素，权重文件约 169.66 GiB；前三层稠密 MLP、共享专家与选定 DSA 投影共 186 个矩阵用 FP8 E4M3；其余保持原精度。RTN 量化，无校准数据。</li>
+<li>对等四卡部署下目标模型显存预填充侧降 43.14%、解码侧降 38.51%，目标 KV 容量分别涨到 FP8 的 1.93 倍与 6.41 倍。KV 池吃的是剩余显存，容量涨幅远大于权重降幅。</li>
+<li>W4A8 MegaMoE 把分发、两段专家投影、SwiGLU 与结果合并放进一个 kernel，tile 就绪即算，通信与计算重叠，输入与输出吞吐分别涨 13.16% 与 12.57%。scale 适配把相对指数跨度封顶 11，该检查点需重新量化的 K32 分组为 0%。</li>
+<li>静态 EPLB 分开采样预填充与投机验证的负载生成固定布局，每专家一份拷贝、无冗余，输入再涨 3.01%、输出再涨 1.70%。</li>
+<li>KDA 投影 FP8 化加通信前量化：上下文并行下每 rank 本地量化再 AllGather，省掉重复量化与 BF16 中间张量，输入吞吐涨 7.15% 到 50,848 tok/s。</li>
+<li>展开权重复用只值约 1.1%，每卡占 1.6875 GiB 临时存储、KV 容量降 2.54%，最终 TP2 部署关闭。</li>
+<li>窗口化草稿 KV 按请求槽位环形复用，每卡释放约 17.48 GiB，目标 KV 容量涨 40.81%，吞吐基本不变，收益在容量。</li>
+<li>DPA4 让每卡独立跑分到的请求的注意力，MoE 保持 EP4，输出吞吐涨 26.88%；运行中请求上限 128 抬到 192 后再涨 13.82%，代价是首 token 与每 token 时间变高，每副本 KV 容量从 8.16M 降到 7.05M token。</li>
+<li>最终八卡部署两个 TP2 预填充实例加四卡解码：输入 55,874 tok/s 与 FP8 四卡基本持平（−0.29%），输出 14,675 tok/s 高 9.56%；比最初 FlashInfer W4A8 基线输入高 33.23%、输出高 66.36%。</li>
+<li>质量：GSM8K 95.55%、tinyMMLU 88.00%、MATH-500 93.80%、HumanEval 96.34%、HumanEval+ 90.24%，与 BF16、FP8 接近；优化 PD 部署 GSM8K 95.59%。</li>
+</ul>
+<h2>分节要点</h2>
+<ul>
+<li>性能设置：每阶段四卡、静态显存比例 85%，输入负载 65536/10 token 并发 2，输出负载 65536/1024、共享前缀 99.9%、并发 136/200；DFlash2 块大小 8，模拟期望接受长度 4.5，输出负载缓存命中率约 99.75%。</li>
+<li>MegaMoE 数据流：EP4 每 rank 持不同专家完整权重，专家所在 GPU 拉取激活、算完返回，权重不动、激活与输出跨卡；运行时按需展开权重片段喂 FP8 WGMMA。</li>
+<li>部署取舍：对齐 TP4 时 MXFP4 输入比 FP8 低 5.69%、输出高 8.86%；拆两个 TP2 后通信组更小，输入追平。两实例前缀缓存不共享，每实例 KV 容量约 2.51M token，收益取决于请求长度、前缀复用与路由。</li>
+<li>上游边界：SM90 MXFP4 MegaMoE、通信前量化、跨 TP 草稿 KV 重新分片仍是定制实现；窗口化草稿 KV 的 FA3 环形池与无状态基数缓存已在主线。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>性能数字依赖接受长度 4.5 的模拟与 99.9% 共享前缀的输出负载，真实流量下增益会随前缀复用与接受长度变化。</li>
+<li>定制分支与上游主线差距明显，复现需要带标签的 SGLang 与 DeepGEMM 分支。</li>
+<li>质量评测配置与优化部署不完全一致，BF16 参考的注意力后端、KV 与 SSM 精度都不同。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>低精度存储先算容量账：KV 池吃剩余显存，权重省四成可以换来数倍 KV 容量，再用容量换拓扑与并发。</li>
+<li>通信前量化适用于上下文并行这类每 rank 持有完整隐藏向量的切分，先量化再共享同时省重复计算与载荷。</li>
+<li>草稿 KV 按注意力窗口而非目标容量分配，投机解码的显存开销与目标上下文解耦。</li>
+<li>注意力按请求切分（DPA）与 MoE 按专家切分（EP）可以叠加，前提是草稿 KV 能跨 TP 规模重新分片，且状态槽位预算同步放大。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
