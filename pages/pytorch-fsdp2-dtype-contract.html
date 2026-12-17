@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.283 PyTorch FSDP2四个dtype · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.283 PyTorch FSDP2四个dtype</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://docs.pytorch.org/devlogs/distributed/2026-12-14-weight-and-gradient-dtypes-fsdp2-pp/">https://docs.pytorch.org/devlogs/distributed/2026-12-14-weight-and-gradient-dtypes-fsdp2-pp/</a></div>
+<h1>No.283 PyTorch FSDP2四个dtype谁说了算:存储归模型、瞬时归MixedPrecisionPolicy,窄乘宽加</h1>
+<ul>
+<li>原文链接：https://docs.pytorch.org/devlogs/distributed/2026-12-14-weight-and-gradient-dtypes-fsdp2-pp/</li>
+<li>收藏日期：2026-12-17</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（训练）</li>
+<li>标签：并行策略（训练）、训练框架</li>
+<li>一句话要点：模型拥有存储 dtype(param.dtype 主权重、param.grad_dtype 优化器梯度),MixedPrecisionPolicy 拥有瞬时 dtype(param_dtype all-gather 与计算、reduce_dtype 未分片梯度累积与归约),未分片权重 grad_dtype 作桥;窄乘宽加决定每处宽窄。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>FSDP2 混合精度四旋钮的所有权契约一次讲清,覆盖微批累积、流水线调度、融合 WGRAD 自定义内核与 MXFP8,配 TorchTitan DeepSeek-V3 生产配方。grad_dtype 的 None 推迟语义是自定义内核必读。</p>
+<h2>核心结论</h2>
+<ul>
+<li>四旋钮:P_S 存储、P_C 计算、G_C 归约、G_S 分片梯度;不设时回退链明确,混合单元提升不拒绝。</li>
+<li>累积:分片 G_S 每微批一次 reduce-scatter,未分片 G_C 每步一次;流水线默认步内未分片,finalize_gradients 定跨步。</li>
+<li>None 语义:推迟升宽信号,自定义层前向读一次、None 返回计算 dtype;扩展支撑与复制 DTensor 恒读 G_C。</li>
+<li>融合 WGRAD:原地累积返回缓冲本身,省 BF16 舍入与独立转换内核;拆分反向调度不能用,torch.compile 暂不追踪。</li>
+<li>MXFP8:all-gather 扩展钩子加钉住 G_C 的 WGRAD;DeepSeek-V3 基线 FP32/BF16/FP32,MXFP8 配方 reduce 与矩降 BF16。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>MXFP8 为原型需 SM100 与 nightly;BF16 参数配 FP32 梯度原厂 Adam 拒绝。</li>
+<li>拆分反向原地累积协议未完成。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>存储与瞬时精度分层所有权,桥接点只有一个 grad_dtype。</li>
+<li>累积运行和住哪决定 reduce-scatter 次数与舍入位置。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
