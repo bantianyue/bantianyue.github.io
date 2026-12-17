@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.291 PastAGI拆OpenAI Skydive的26倍:解码只占一成半,快的是整个回路 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.291 PastAGI拆OpenAI Skydive的26倍:解码只占一成半,快的是整个回路</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://pastagi.com/engineering/openai-skydive-latency-teardown/">https://pastagi.com/engineering/openai-skydive-latency-teardown/</a></div>
+<h1>No.291 PastAGI拆OpenAI Skydive的26倍:解码只占一成半,快的是整个回路</h1>
+<ul>
+<li>原文链接：https://pastagi.com/engineering/openai-skydive-latency-teardown/</li>
+<li>收藏日期：2026-12-17</li>
+<li>星级：4⭐</li>
+<li>主题：推理可观测、并行策略（推理）</li>
+<li>标签：推理可观测、AI Agent</li>
+<li>一句话要点：计算机操作智能体每步五阶段里解码只占约 15%，Skydive 的 26 倍来自回路改造而非模型解码，完整任务约 5.5 倍与反应指标的差额就是应用响应。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>把厂商倍数宣称拆回延迟预算，给出一套可复用的估算方法：五阶段埋点、Amdahl 上限、按负载类型估算可吃到的加速，并把 token 账单、审核瓶颈与遏制预算随速度放大的连锁效应一并算清。</p>
+<h2>核心结论</h2>
+<ul>
+<li>OpenAI 报告 Skydive 反应指标默认档快 17 倍、最快档 26 倍，OSWorld 2.1 每任务约 11 分钟降到约 2 分钟，准确率相近；基线是自家旧框架，属基准条件报告。</li>
+<li>每步五阶段：截图采集 100-300 ms、视觉预填充 300-1500 ms 且随历史增长、解码 100-800 ms、动作下发 20-100 ms、应用响应 200-3000+ ms（示意范围）。解码约占 2.7 秒一步的 15%，很少超过 40%。</li>
+<li>Amdahl 上限：解码份额 20%/30%/40% 时，解码免费的端到端上限只有 1.25x/1.43x/1.67x；只靠解码到 26 倍需要解码占 96% 并免费。</li>
+<li>四类回路机制：推测与并行动作执行（唯一能打应用响应）、视觉前缀缓存与上下文裁剪（杀掉预填充平方项）、连续视频采集取代截图节奏、更快的定位与批量下发。激进叠加算例：2.7 秒一步只降到约 1.7 秒，1.6 倍，应用份额成为墙。</li>
+<li>迁移估算：反应指标 26 倍对完整任务约 5.5 倍。五类负载可望吃到：快速 SaaS 填表 3-5x、老式桌面应用 1.2-1.5x、跨应用迁移 2-3x、多页网页调研 2-4x、批量文件清理 4-6x。</li>
+<li>成本与治理：回路快 10 倍，每分钟截图约 24 张涨到 240 张；2 分钟任务对 15 分钟审核，每智能体小时需约 7.5 审核者小时；每秒约 5 动作时两秒发现延迟等于约 10 个已执行动作，遏制预算按墙钟与触及状态计价。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>宣称在测什么</h3>
+<p>连续流取代截图回路：桌面实时视频、语音音频 token、可在用户说完前行动。追问三件事：哪个回路快、对照什么基线、应用响应在不在计时窗口内。</p>
+<h3>墙钟去向</h3>
+<p>视觉预填充随截图历史复利增长，第 40 步摄入此前 39 张截图，是成本里的平方项。节奏跨过 1 秒界限后，监督从盯步变成看异常。</p>
+<h3>解码上限</h3>
+<p>S = 1 / ((1 - s) + (s / k))。26 倍近乎反证架构已变，加速打的是部署方也能打的阶段，迁移程度取决于非解码阶段与基准的相似度。</p>
+<h3>回路改造与估算</h3>
+<p>推测执行有研究与 DeepSeek V4.1-Flash 并行工具调用（约 47 到 22 分钟）佐证。估算三步：填五阶段预算、施加阶段倍数且应用响应不变、旧总时长除以新总时长。</p>
+<h3>账单、验证、遏制</h3>
+<p>每任务 token 成本符号取决于步数减少、缓存命中、额外验证截图与推测落空的净效应。验证靠抽样审核、检查点断言、回滚预算；遏制靠限时自治、随速度收窄白名单、沙箱运行时。</p>
+<h2>局限</h2>
+<p>五阶段范围与五类负载倍数均为示意算术，非实测；Skydive 数字来自厂商发布与发布当周报道，未经独立验证；四类机制中只有连续采集是 OpenAI 明说的，其余为推断。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>五阶段埋点模板：t_capture、t_prefill、t_decode、t_dispatch、t_app，decode_share = sum(t_decode) / sum(五阶段)。</li>
+<li>评估任何速度宣称先算 Amdahl 上限，并确认应用响应在不在计时窗口内。</li>
+<li>速度升级同时重算三本账：每任务 token、审核者小时、遏制的墙钟预算。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
