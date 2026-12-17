@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.281 AMD FLy松散验证推到前沿MoE · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.281 AMD FLy松散验证推到前沿MoE</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://rocm.blogs.amd.com/artificial-intelligence/FLy_on_LLM/README.html">https://rocm.blogs.amd.com/artificial-intelligence/FLy_on_LLM/README.html</a></div>
+<h1>No.281 AMD FLy松散验证推到前沿MoE:不训练、熵门加延迟窗口,强草稿基线之上再涨18%</h1>
+<ul>
+<li>原文链接：https://rocm.blogs.amd.com/artificial-intelligence/FLy_on_LLM/README.html</li>
+<li>收藏日期：2026-12-17</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、推理优化</li>
+<li>一句话要点：FLy 用目标 logits 熵门加 token 延迟窗口放行语义等价不匹配,不训练无额外前向;三套前沿 MoE 部署对强草稿基线吞吐最高再涨 18%,接受长度 1.04 到 1.20 倍,GSM8K 守参考值 99.0% 到 100.6%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>推测解码增益随并发衰减是共识,FLy 增量对并发平坦是反例:放宽验证规则每步零成本。基线跌破无推测解码的格子被拉回盈亏线之上,给出高负载继续开推测的理由。</p>
+<h2>核心结论</h2>
+<ul>
+<li>GLM-5.3 加 DFlash2:收益随草稿深度单调涨,k=3 的 2% 到 4% 到 k=7-8 的 16% 到 18%,τ 与吞吐同步。</li>
+<li>Kimi-K3 加 DFlash:46 个(数据集,并发)格全胜 1.02 到 1.12 倍;Throughput-8k c64 基线 0.97 倍,FLy 拉回 1.03 倍。</li>
+<li>Kimi-K3 加 DSpark:c64 基线 0.99 倍,加 FLy 1.17 倍;τ 增益 k=3 的 5% 到 k=9 的 20%。</li>
+<li>AgentX:交互性增益 1.12 到 1.21 倍跟随 τ 比,吞吐增益被前缀缓存输入稀释。</li>
+<li>精度:GSM8K 99.06% 到 100.57% 对基线,GPQA-Diamond 98.40% 到 100.84%,深度不以精度换速度。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>θ 有用带跨模型移位(Kimi-K3 0.4 到 0.6,GLM-5.3 0.1 到 0.2),移植需复核。</li>
+<li>AgentX 为合成接受钉 τ,测的是该 τ 下服务栈速度。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>验证规则本身是可优化对象:熵门判真错、延迟窗口等自我纠正证据。</li>
+<li>草稿越深可宽恕位置越多,深度可按吞吐选。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
