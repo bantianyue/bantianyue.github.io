@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.290 Simplismart在H100上跑Qwen4-35B-A3B:吞吐翻倍,首token快3倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.290 Simplismart在H100上跑Qwen4-35B-A3B:吞吐翻倍,首token快3倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/SimplismartHQ/status/2133239153647304975">https://x.com/SimplismartHQ/status/2133239153647304975</a></div>
+<h1>No.290 Simplismart在H100上跑Qwen4-35B-A3B:吞吐翻倍,首token快3倍</h1>
+<ul>
+<li>原文链接：https://x.com/SimplismartHQ/status/2133239153647304975</li>
+<li>收藏日期：2026-12-17</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化、MoE 架构</li>
+<li>一句话要点：Qwen4-35B-A3B 混合注意力 3:1（30 层 Gated DeltaNet 加 10 层 QSA 稀疏注意力）、256 专家每 token 激活 8 个加共享专家、MTP 头每步起草 3 个保留 2.2 到 2.4 个；五处服务栈改动把双 H100 吞吐从官方 vLLM 配方的 2,442 提升到 4,996 tok/s，单卡 FP8 4,476 tok/s 胜双卡配方，首 token 约快 3 倍。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>混合注意力模型的服务瓶颈随区间分化：短提示等主机、解码等显存、长提示等注意力计算。这篇用 Nsight Systems、Nsight Compute 与 DCGM 逐区间剖析，五处改动各对一种等待，42 个负载点全胜配方，是混合架构推理优化的完整实测样本。</p>
+<h2>核心结论</h2>
+<ul>
+<li>架构：40 层中 30 层 GDN 固定状态、10 层 QSA 每查询只读最相关 512 块共 2,048 token，每 token 成本有界，1M 原生上下文才可服务；总参数 57B（35B MoE 核心加 20B n-gram 查找表加 2B MTP），n-gram 表放锁页 CPU 内存不占显存。</li>
+<li>改动 1：CUDA graph 捕获从 512 扩到 8,192 token，1,000 token 提示下最大单项收益。</li>
+<li>改动 2：GDN 状态回放。配方每推测步每层写 4 份完整状态，自研 kernel 只留一份状态加更新日志，拒绝时回放推进；GDN 状态占解码显存流量 36%，理论上限去掉约 27% 流量。vLLM 内置回放不支持推测解码，这是栈里唯一自研 kernel。</li>
+<li>改动 3：草稿头词表 FP8 副本，低批次最大显存读取减半；主模型全精度投影仍验证，分布不变。</li>
+<li>改动 4：混合步去掉四项逐层主机工作：解码行原地更新、kernel 绕过 Triton Python 分发器、草稿验证行复用融合解码 kernel、超连接小批次用融合 kernel。</li>
+<li>改动 5：FP8 KV 缓存加 BF16 循环状态缩小每请求显存，预填充批次定到 10,000 token 一次完成；64 并发首 token 单卡 1,350 降到 765 ms、双卡 1,200 降到 650 ms。</li>
+<li>结果：10,000 token 提示增益双卡 9% 到 14%、单卡 12% 到 16%；1,000 token 增益随并发从 +23% 升到 +105%（双卡）；每 H100 小时 token 数 2.05 倍，每输出 token 成本降约 51%。</li>
+</ul>
+<h2>分节要点</h2>
+<ul>
+<li>成本公式：每答成本约等于每答 token 数乘 GPU 小时价除以每小时产出 token 数，服务栈控制后一项；推理模型每任务约 205,000 输出 token，解码优化权重更高。</li>
+<li>显存账：单卡 FP8 捕获后 KV 与循环状态池 25 GiB，双卡 BF16 共 76 GiB，长提示排队是容量问题不是 kernel 问题。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>200 token 输出的测量口径，205,000 token 长推理轨迹未测；状态回放与 FP8 草稿头的长解码收益未量化。</li>
+<li>更快 QSA top-k 与 GDN 融合 SSD 扫描需 Blackwell SM100/SM103，H100 GDN kernel 占用率约 19%、每线程 128 寄存器定上限，长上下文剩余增益靠显存与调度。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>按区间剖析瓶颈：主机、显存流量、注意力计算分别对应不同改动，先分区间再动手。</li>
+<li>推测解码下循环状态用日志回放替代多份快照，状态更新便宜时回放比存储划算。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
