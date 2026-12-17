@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.285 PyTorch给CUDA Graph里的kernel标上层名:编译期建好映射,运行时零开销 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.285 PyTorch给CUDA Graph里的kernel标上层名:编译期建好映射,运行时零开销</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://pytorch.org/blog/performant-profiling-mapping-cuda-graph-kernels-to-fully-qualified-pytorch-layer-names/">https://pytorch.org/blog/performant-profiling-mapping-cuda-graph-kernels-to-fully-qualified-pytorch-layer-names/</a></div>
+<h1>No.285 PyTorch给CUDA Graph里的kernel标上层名:编译期建好映射,运行时零开销</h1>
+<ul>
+<li>原文链接：https://pytorch.org/blog/performant-profiling-mapping-cuda-graph-kernels-to-fully-qualified-pytorch-layer-names/</li>
+<li>收藏日期：2026-12-17</li>
+<li>星级：4⭐</li>
+<li>主题：推理可观测</li>
+<li>标签：推理可观测、Kernel 优化</li>
+<li>一句话要点：Inductor 编译期通过 mark_kernels() 记录每个 kernel 的模块名,以 CUDA 13.1 的持久图节点 ID(cudaGraphNodeGetToolsId)为键存映射,回放后按 node ID 把 trace 与映射连接,kernel 全部带回层 FQN,运行时零开销。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>SGLang、TensorRT-LLM、vLLM 的性能分析长期卡在同一处:CUDA Graph 回放加 Inductor 融合后,trace 里只有融合 kernel 名,对不上 PyTorch 层。NVTX 标记在回放时消失,跑两遍贵且不保证一一对应,对着源码猜又慢又错。这项能力把映射挪到编译期,用图节点 ID 做连接键,是原生解法。</p>
+<h2>核心结论</h2>
+<ul>
+<li>机制:编译期记录模块名,键是 CUDA 13.1 给每个图节点的持久 node ID;同一 ID 出现在 trace 每个 kernel 上,事后连接即得层名。</li>
+<li>融合可见:多算子融进一个 Triton kernel 时层名以 + 连接(如 networks.0.mul + networks.0.add + networks.0.relu);cuBLAS GEMM 等库 kernel 对应单个层。</li>
+<li>零开销:标注在编译期、连接在 profiling 之后,trace 不加东西,采集窗口不受限,长任务可随时启停 profiling。</li>
+<li>示例:四卷积块加线性分类器,图中 15 个 kernel 全部带回层名,含 cuDNN/CUTLASS 卷积与 cuBLAS split-K GEMM。</li>
+<li>用法:CUDA 13.1 加 cuda-python,开 cudagraph_kernel_annotations 开关;Nsight Systems 需 --cuda-graph-trace node 逐节点追踪,再把 CUPTI 的 graphNodeId 与 annotations.pkl 连接;PyTorch profiler 的 Chrome trace 事件自带 graph node id。</li>
+</ul>
+<h2>分节要点</h2>
+<ul>
+<li>难点:Inductor 融合改名,图回放一次启动展开成许多 kernel,两层间接性遮住来源。</li>
+<li>变通办法的代价:NVTX 区间随 CPU 启动被跳过而消失;eager 加 graph 跑两遍拉长测试且不保证对应;源码推断靠猜,智能体预测也常不准。</li>
+<li>解法:映射编译期构建,node ID 编译期与运行时都持久且节点唯一,连接成立。</li>
+<li>接入:正在进 SGLang、TensorRT-LLM、vLLM;训练推理都可用,层名也帮编码智能体解释融合与 kernel 选择。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>依赖 CUDA 13.1 的 cudaGraphNodeGetToolsId,旧 CUDA 用不了。</li>
+<li>Nsight Systems 路径必须开逐节点追踪,否则只有整图区间、没有可连接的 node ID。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>编译期标注加持久 ID 事后连接,是给黑盒执行体补可观测性的通用套路,不侵入热路径。</li>
+<li>融合 kernel 的层名以 + 拼接,融合边界在 trace 里直接可见。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
