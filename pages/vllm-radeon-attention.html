@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.288 vLLM在AMD Radeon上读KV缓存:分段,共享,压缩 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.288 vLLM在AMD Radeon上读KV缓存:分段,共享,压缩</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://vllm.ai/blog/2026-12-14-radeon-attention">https://vllm.ai/blog/2026-12-14-radeon-attention</a></div>
+<h1>No.288 vLLM在AMD Radeon上读KV缓存:分段,共享,压缩,32K解码108.4毫秒降到38.0毫秒</h1>
+<ul>
+<li>原文链接：https://vllm.ai/blog/2026-12-14-radeon-attention</li>
+<li>收藏日期：2026-12-17</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、并行策略（推理）</li>
+<li>一句话要点：Qwen3.8-27B 在 Radeon 上单请求长上下文解码慢在并行度:不分段每 GPU 只有 2 个工作组、64 个 CU 忙 4 个、带宽用上 1.2%;分历史加合并后 32K TPOT 从 108.4 降到 38.0 ms,分段贡献 97% 收益;共享 KV 加载在小分块省 1.37 到 3.14 倍;Octave 压缩同等显存装 1.86 到 3.59 倍 token。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>split-KV 是推理 kernel 的常规手段,这篇把账算到了可核对的程度:工作组数、每层 kernel 时间、带宽利用率、端到端差距逐项对齐,97% 的差距由追踪时间解释。六个后端在切法、交回形式、合并位置、权重底数、段数规则、预填充分段、共享加载上的差异全部列表,是理解 vLLM ROCm 注意力后端的完整地图。</p>
+<h2>核心结论</h2>
+<ul>
+<li>病灶:TP=2、每 GPU 2 个 KV 头,不分段解码每请求只启动 2 个工作组,R9700 每层 4.37 ms、有效读速 7.7 GB/s,是实测持续带宽 623.5 GB/s 的 1.2%。ROCM_ATTN 因头大小 256、FP8 缓存、784 token 页过不了原生 kernel 检查,回退到不分段 Triton kernel。</li>
+<li>分段:切段、并行读、交回局部答案加段分数(最大分数 + log2(权重和))、加权合并。ROCM_SEGMENTED_ATTN 32 段 64 工作组每层 0.099 ms;关分段同 kernel 2.59 ms,kernel 代码贡献 1.69 倍、分段再贡献 26 倍。合并开销 2.5 到 28.8 µs。</li>
+<li>段数规则各异:SEGMENTED 目标 64 工作组,AITER 目标每 CU 16 个、至多 128 段,TRITON 默认 16 段按代际调,OCTAVE 在 R9700 跟随页表长度到 256 段。预填充只在短分块分段,8K 分块基本不分。</li>
+<li>共享:预填充 6 查询头装一个 tile 只加载一次 KV。8K 分块只省 1% 到 10%(矩阵运算定时间),16 token 分块不共享慢 1.37 到 3.14 倍。ROCM_ATTN 预填充每查询头各加载一次。</li>
+<li>Octave:octave_k3v4 键 3 位(RoPE 块 4 位)、值 4 位,先符号翻转加 Walsh-Hadamard 旋转再量化,每 token 每 KV 头 248 字节。8 GiB 预算装 token 是 FP8 的 1.86 倍、16 位的 3.59 倍,TPOT 差 0.8 ms 以内;GSM8K 91.4 对 91.8。</li>
+<li>选型:R9700 与 RX 7900 XTX 默认 TRITON_ATTN 已分段;Strix Halo 默认 ROCM_ATTN 不分段,换 RDNA/SEGMENTED/AITER,TRITON 在该机未调优最慢。分段后注意力占解码步 3% 到 11%,稠密矩阵乘占 66%。</li>
+</ul>
+<h2>分节要点</h2>
+<ul>
+<li>并行度计数:工作组最多用 2 个 CU,先数每请求工作组再谈带宽。</li>
+<li>合并数学:段分数即 LSE,减最大值取 2 的幂得权重,归一化后加权平均;分合并前除与合并后除两种交回形式。</li>
+<li>实验核对:16 层乘每层差预测 68.4 ms,实测差距 70.3 ms;预填充预测差 0.08 s。多轮对话与智能体重放下分段后端总时间约减半。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>只测一个模型 Qwen3.8-27B(G=6、D=256),工作组数与加速比随模型、提示长度、GPU 而变。</li>
+<li>Octave 质量只引外部 GSM8K 与 NLL 数字,本篇只测速度与容量;Strix Halo 的 Octave kernel 在镜像之后才合入,无数据。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>诊断长上下文解码先算工作组数与 CU 数的比,再用持续读探针测真实带宽上限,利用率一算便知病灶。</li>
+<li>用同 kernel 开关分段做对照,把 kernel 代码收益与并行度收益分开归因。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
