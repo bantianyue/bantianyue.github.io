@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.289 芯片怪事二:L20C是B200,商汤用国产卡预填充,B300解码 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.289 芯片怪事二:L20C是B200,商汤用国产卡预填充,B300解码</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://promontorylabs.com/blog/chips-2/">https://promontorylabs.com/blog/chips-2/</a></div>
+<h1>No.289 芯片怪事二:L20C是B200,商汤用国产卡预填充,B300解码</h1>
+<ul>
+<li>原文链接：https://promontorylabs.com/blog/chips-2/</li>
+<li>收藏日期：2026-12-17</li>
+<li>星级：4⭐</li>
+<li>主题：Blackwell</li>
+<li>标签：Blackwell、并行策略（推理）</li>
+<li>一句话要点：改名改不掉指纹:L20C 显存 183359 MiB、InfoROM G525.0220 与认证清单部件号 886 对上 B200/GB100;TokensService 等 250000 MiB 空闲显存加 Xid 145 锁定 B300,集群在华为云芜湖;Nex-N3 反算峰值 987.7 TFLOP/s 对上 H200,上海创智学院列出 8389 张 H200;商汤用摩尔线程 S5000 预填充、B300 解码,灰市 2200 万元时每元产出 1.6 到 2.2 倍。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>取证方法成体系且可复用:显存读数、功耗上限、InfoROM 版本、NVIDIA 认证清单、Xid 错误码、融合注意力随机数计数器、权重衰减网格值、失败单元测试转储的随机张量,每条都是公开痕迹,交叉印证后把改名芯片逐个还原。异构预填充解码的经济账也算到了价格分档,是理解国内推理部署形态的一手材料。</p>
+<h2>核心结论</h2>
+<ul>
+<li>改名露馅:阿里交接文档直言每台 8×B300、机器名 L20D 不代表 L20 GPU;NVIDIA 文档写计算能力 10.3 的 L20D。小红书把 B100/B200/B300/GB200/GB300/H100 写进 gitleaks 正则,全仓库把 B300 替换成 280G Blackwell。</li>
+<li>L20C 验真:MiniMax 的 L20C 架构、板卡号、设备 ID 抄自 L20,显存 183359 MiB 与 1000 W 功耗上限指向 B200,L20 无 NVSwitch fabric 可加入。认证清单部件号 888 查无此卡,换 886 命中,平台型号 GB100,VBIOS 97.00.D9.00.35 与 Nebius 的 B200 一致。</li>
+<li>TokensService 定位:配置写 8×H800,脚本等每卡空闲显存超过 250000 MiB,只有 B300(275040 MiB)满足;78 层 42/36 切分反算 263 GiB;Xid 145 只在 Blackwell/Rubin 出现。代号 Bnt3 符合华为云命名规则,gy1/hd2 对应贵阳一与华东二,出口 IP 段 RADB 描述为 Huawei Cloud WuHu POP。</li>
+<li>训练硬件反推:TransformerEngine 融合注意力预留随机数,Gengram 计数 9400708 = 16×6×4×24478+1156,1156 只合 132 SM。Nex-N3 网格值 1056 只有 132 整除,峰值显存 106.2 GiB 排除 H100/H800,源码包 FLOPs 注释反算 987.7 TFLOP/s,与 H200 SXM 989.5 差 0.2%。Qwen3.5-Max 在 8192 张 H200 上训练。</li>
+<li>上海创智学院:Qizhi 集群表列 1624 张 H100 与 8389 张 H200(逻辑划分时下限 4584),2025 年 12 月三机房已有 H200,注册地闵行七宝,欠 INESA 3.87 亿元算力款。上海人工智能实验室的 H200 用失败单元测试随机张量验证,只有 132 SM 取值相同。</li>
+<li>商汤异构解码:容器镜像注释 B300 decode peer for S5000 packed-NVFP4 prefill;全 NVIDIA 每解码节点 4 个预填充节点,国产方案 30 个,即约 30 张 S5000 配 1 张 B300。B300 服务器美国价时异构方案每元产出 0.3 到 0.6 倍,国内 700 万元时 0.7 到 1.0 倍,1400 万元时 1.2 到 1.7 倍,2200 万元灰市时 1.6 到 2.2 倍。</li>
+<li>酒类公司卖卡:奇点国峰子公司上海绘流 2026 年 3 月交付 8 台 B300 服务器(2622 万加 882 万元),枣庄绘流 4 月交付 1 台 H200 服务器(310 万元);截至 5 月 11 日已批准 H200 订单无一发货,B300 无对华授权记录,来源未明。</li>
+</ul>
+<h2>分节要点</h2>
+<ul>
+<li>认证清单验真:部件号是型号编码,888 对 L20、886 对 B200,清单存在性本身即证据。</li>
+<li>显存门槛法:部署脚本的空闲显存等待阈值直接筛掉所有低显存型号。</li>
+<li>随机数取证:注意力融合核函数的计数器与单元测试固定种子的随机张量,都依赖 SM 数。</li>
+<li>预印本泄漏:哈工程 64×B200、中科大与科大讯飞 240×H200、字节 20 万卡集群、智源 Nature 评审文件提 H100。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>多处为推测口径:TokensService 与华为的关联、gy1/hd2 位置、上海创智学院 H200 数量下限,均标注不确定性。</li>
+<li>GigaChat 用 B200 只有吞吐量弱证据加招聘广告,非直接实测。</li>
+<li>芯片来源问题未闭环:能证明未经授权交付,不能确定入口。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>核查改名芯片的字段清单:显存总量、功耗上限、计算能力、SM 数、扩展设备 ID、InfoROM 版本、Xid 错误码。</li>
+<li>用部署脚本阈值、切分注释与日志错误码交叉验证,单点证据不够时多路印证。</li>
+<li>异构预填充解码的盈亏平衡随高端卡价格移动,价格分档表可直接套用到其他国产卡组合。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
