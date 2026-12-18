@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.296 腾讯Attuner冻结KV只调Query:不到0.05%参数零重算复用缓存,最高提速3.73倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.296 腾讯Attuner冻结KV只调Query:不到0.05%参数零重算复用缓存,最高提速3.73倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://arxiv.org/abs/2609.36722">https://arxiv.org/abs/2609.36722</a></div>
+<h1>No.296 腾讯Attuner冻结KV只调Query:不到0.05%参数零重算复用缓存,最高提速3.73倍</h1>
+<ul>
+<li>原文链接：https://arxiv.org/abs/2609.36722</li>
+<li>收藏日期：2026-12-18</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）</li>
+<li>一句话要点：位置无关缓存的质量损失不在缓存表征而在注意力路由：单 artifact 证据利用基本准确，多 artifact 选择才退化，换回全量预填充注意力分数、KV 不变即可恢复；Attuner 在每层 Query 投影加低秩适配器、蒸馏全量预填充分布，训练不到 0.05% 参数，Qwen3-4B/8B 域内平均分相对 PIC 提高 5.13/7.77 分，TTFT 保留 1.79×/2.45× 提速，域外最高 3.73×。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>KV 缓存复用从前缀命中走向任意位置拼装是 Agent 负载的刚需。这篇用受控实验把损失定位到路由而非表征，再给出零重算的查询侧修复，机理证据与工程收益都完整。</p>
+<h2>核心结论</h2>
+<ul>
+<li>两种能力拆分：artifact 发现（选相关）与证据利用（读整合）。干扰 artifact 增加时 PIC 比全量预填充跌更陡；只给相关 artifact 时单 artifact 损失小、多 artifact 差距仍大，说明选择解释不了全部损失。</li>
+<li>位置失配影响小：PIC-Pos 在目标位置独立编码只带来边际变化，位置对齐恢复不了跨 artifact 条件化。</li>
+<li>路由预言机：保留 PIC 缓存值、换全量预填充注意力权重，末个提示 token 输出余弦相似度 0.898→0.984；MuSiQue EM 34.84→47.91（全量 47.79），BigCodeBench pass@1 38.98→44.53（全量 43.63）。</li>
+<li>Attuner：每层查询投影加低秩适配器，只对在线 token 启用，缓存键值原样复用；全量预填充教师蒸馏输出分布，12,000 条混合数据训一个共享适配器，参数不到 0.05%，部署合并进投影。</li>
+<li>结果：域内平均分相对 PIC +5.13（Qwen3-4B）/+7.77（Qwen3-8B），距全量预填充 1.61/0.51 分；域外 TheoremQA 与 CHAMP 平均 +3.02/+3.51 分。域内 TTFT 几何均值仅比 PIC 高 1.8%/0.5%，提速 1.79×/2.45×，域外最高 3.73×。KVLink 质量略高但 TTFT 超过两倍。</li>
+<li>数据效率：MuSiQue 1,024 条 F1 48.70→56.40，8,192 条 61.15 持平全量 61.01；注意力输出对齐答题阶段 MuSiQue 0.903→0.927、BigCodeBench 0.932→0.949。</li>
+</ul>
+<h2>分节要点</h2>
+<ul>
+<li>单 artifact 直接复用提速 1.29–3.91×，LogicBench 与 MedCalc-Bench 距全量 1.45 分内，TheoremQA 跌 4.42/7.90 分且位置对齐救不回。</li>
+<li>适配只覆盖一半层（L16–33 或 L18–35）仍大幅恢复，恢复不必逐层复现全量计算；同一适配器在全量预填充下收益混合，增益主要来自适配独立缓存上下文。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>评测限 Qwen3-4B/8B 与七个基准，部分基准恢复不完整；适配器需按模型训练，跨模型迁移未测。</li>
+<li>热缓存 TTFT 假设可复用 KV 已驻留 CPU 内存，冷缓存与跨机传输成本不在计时内。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>故障定位方法：发现与利用拆分、位置对照、路由预言机三步，把修复点从缓存侧移到查询侧。</li>
+<li>查询侧适配保缓存不变，是位置无关缓存与任意拼装场景的通用修复面。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
