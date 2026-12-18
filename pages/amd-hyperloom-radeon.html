@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.294 AMD Hyperloom无人值守20小时改vLLM核:Radeon上最高提速2.73倍,中位1.63倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.294 AMD Hyperloom无人值守20小时改vLLM核:Radeon上最高提速2.73倍,中位1.63倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://rocm.blogs.amd.com/software-tools-optimization/hyperloom-radeon/README.html">https://rocm.blogs.amd.com/software-tools-optimization/hyperloom-radeon/README.html</a></div>
+<h1>No.294 AMD Hyperloom无人值守20小时改vLLM核:Radeon上最高提速2.73倍,中位1.63倍</h1>
+<ul>
+<li>原文链接：https://rocm.blogs.amd.com/software-tools-optimization/hyperloom-radeon/README.html</li>
+<li>收藏日期：2026-12-18</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、AI Agent、并行策略（推理）</li>
+<li>一句话要点：Hyperloom 是 AMD 开源的无人值守推理优化系统，输入模型、服务框架与 GPU 后以 Agent 闭环调参数、改框架源码、重写 kernel，每处改动保留前都实测并过精度门；带到 Radeon 四张 GPU 后 12 场 20 小时 vLLM 会话并发 15 吞吐中位提升 1.63×、最高 2.73×，单用户最高 4.22×，GSM8K 无显著变化，投机解码与量化 MoE kernel 重写是两大增益来源。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>Agent 优化 Kernel 与算子是硬核主线，这篇给出完整的长时无人值守闭环设计与可复核的增益拆分：框架层与 kernel 层各贡献多少、单用户与并发吞吐为何增益不同、优化目标工作点如何反噬其他负载，都有 A/B 数据支撑，且全部结果在系统之外独立复测。</p>
+<h2>核心结论</h2>
+<ul>
+<li>闭环结构：序幕测原厂基线、重放相近配置的历史配方、剖析并做 roofline 分析；框架优化处理服务器参数、环境变量、权重与 KV 缓存精度、注意力实现、组批与投机解码，配置解决不了就打框架源码补丁；kernel 优化把最忙 kernel 交给 GEAK（默认，自行搜索）或 KernelForge（调参、融合、从零重写等聚焦轮次）；扫描在不同负载复测，有预算有余量再转一圈，最后写报告并把经验写入配方知识库。</li>
+<li>四类 Agent 分工：编排 Agent 规划整轮，评审 Agent 对保留或回滚发表意见，健壮性 Agent 保推进，专职 Agent 在隔离副本写补丁；数字不由 Agent 认定，协调器亲自跑每次基准。</li>
+<li>Radeon 适配四块：从机器直接读架构、计算单元、显存与时钟识别 GPU（R9700/R9600D 为 RDNA 4 gfx1201、W7900 为 RDNA 3 gfx1100、Ryzen AI Max+ 395 内置 8060S 为 RDNA 3.5 gfx1151）；vLLM 0.34 起 AITER 在 RDNA 注册算子，统一启动配置开启 AITER 并选统一注意力后端；GEAK 有 RDNA 4 与 3.5 服务策略，KernelForge 为三种架构备架构画像；TraceLens 在四张 GPU 上做剖析与 roofline，峰值未知时现场测几分钟并复用。Ryzen AI Max 显存与 CPU 共享，专用划拨与 GTT 两种安排都验证过（64 GiB 划拨对 2 GiB 划拨加约 62 GiB GTT）。</li>
+<li>12 场会话每场单卡 20 小时，负载统一为 512 token 随机提示、贪心生成 128 token、并发 15，保留改动逐项过 GSM8K；结果在 Hyperloom 之外同机同卡新容器复测，三轮交错取中位数，精度逐题比对。并发 15 吞吐提升 1.12×–2.73×（中位 1.63×），单用户 1.03×–4.22×，精度无显著差异。</li>
+<li>投机解码覆盖每个模型家族：Qwen3.5 用自带 MTP 头，gpt-oss-20b 用 EAGLE3，Llama-3.1-8B 用 DFlash 与 PARD；数场会话还打补丁把草稿输出层量化到 int4 或 FP8。单用户每 token 都要读全部权重，投机解码把一次读取变成多个 token，故单用户增益更大（Ryzen AI Max 上 Qwen3.5-35B-A3B 单用户 31→73 tok/s）。</li>
+<li>单场拆分（Ryzen AI Max+ 395，Qwen3.5-35B-A3B int4）：基线 111.1 tok/s，框架优化（MTP 加草稿 LM 头 int4）到 190.2，kernel 优化（融合 MoE 与融合 GDN 解码重写）到 275.4，第二轮框架与 kernel 再到 304.5，A/B 确认 111.4→304.4 即 2.73×；kernel 阶段贡献 174 个百分点中的 91 个，单独 A/B 为 195.7→304.6（+55.6%）。</li>
+<li>Kernel 单独贡献集中在量化 MoE 路径：R9600D 上 gpt-oss-20b 的 RDNA 融合解码 MoE 与 MXFP4 矩阵乘法带来并发 15 +52.0%、单用户 +184%（36→103 tok/s），超过全部框架改动之和；稠密 Qwen3.5-9B 保留的融合门控 delta 规则 kernel 只贡献约 1%。</li>
+</ul>
+<h2>分节要点</h2>
+<ul>
+<li>工作点边界：每场会话只针对并发 15 调校，4 个负载在并发 64 时原厂配置最大吞吐更高；高负载目标要单独开会话选不同设置。</li>
+<li>复现入口：Hyperloom 提交 6ed4c302，命令行给模型、框架、GPU 类型、参考启动脚本、并发与时长预算即可。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>每场只优化单一工作点，跨负载泛化未测；模型与 GPU 组合限于所列四卡五模型，Agent 底座为 Claude Opus 5.5 与 GPT-5.6 Sol，换底座的结论未测。</li>
+<li>4 场会话保留重写 kernel，贡献表只列 3 行，稠密模型那场只在正文以约 1% 带过。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>长时 Agent 优化的安全结构：改动权限分层、隔离副本写补丁、协调器统一实测、精度门逐项把关、经验回写配方库供热启动。</li>
+<li>增益归因方法：最终配置去掉重写 kernel 的第三组 A/B，把框架层与 kernel 层贡献分开，避免把总增益笼统归功于 Agent。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
