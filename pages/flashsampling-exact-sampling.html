@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.304 普林斯顿FlashSampling把精确采样放进LM-head矩阵乘 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.304 普林斯顿FlashSampling把精确采样放进LM-head矩阵乘</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://yifzhang.com/blog/flashsampling-sample-inside-the-matmul/">https://yifzhang.com/blog/flashsampling-sample-inside-the-matmul/</a></div>
+<h1>No.304 普林斯顿FlashSampling把精确采样放进LM-head矩阵乘:logits不落HBM,vLLM每token耗时最多降10.2%</h1>
+<ul>
+<li>原文链接：https://yifzhang.com/blog/flashsampling-sample-inside-the-matmul/</li>
+<li>收藏日期：2026-12-19</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：Kernel 优化、采样、Gumbel-Max、LM-head、vLLM</li>
+<li>一句话要点：用 Gumbel-Max 把采样化简为可按 tile 分解的 argmax，融合进 LM-head 矩阵乘 epilogue，logits 不落 HBM，kernel 快最多 2.23 倍，vLLM 每 token 耗时最多降 10.2%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>采样是解码每一步都要付的固定成本，单卡占 token 生成时间 10% 以上、张量并行下 20% 至 38%。FlashSampling（ICLR 2027）证明这笔成本大部分不是算术，而是独立 kernel 链与 logits 物化流量，且可以用保持精确分布的融合方式去掉。</p>
+<h2>核心结论</h2>
+<ul>
+<li>精确性：Gumbel-Max 下最大值可按词表 tile 分解，两阶段归约与整行 argmax 以概率 1 返回同一下标；分组变体靠层次分解保持分布精确。</li>
+<li>机制：片上分块矩阵乘后施加温度、偏置、掩码并加 Gumbel 噪声，tile 内 argmax 只写候选对，第二阶段归约；随机流按逻辑位置索引（Philox），全程 FP32，Triton 实现。</li>
+<li>收益来源：I/O 模型预测去掉 logits 往返只省 2B/D，实测加速大得多，主要来自去掉独立采样 kernel；采样时间占比从 multinomial 的最高 28.7% 降到 6.2% 以内。</li>
+<li>kernel 性能：B≤64 时 H100/H200/B200/B300 上快于 multinomial、FI1、FI2 三个基线，峰值 2.23 倍（B300 对 multinomial）、1.74 倍（对 FI1）。</li>
+<li>张量并行：候选在 epilogue 内经 NVLink 点对点发出，替代整片 logits 的 all-gather，通信与计算重叠；B=16/64 各 TP 规模均为最低运行时间。</li>
+<li>端到端：vLLM 在 B200 上 TPOT 最多降 10.2%（Qwen3-1.7B）与 8.7%（Qwen3-8B），32B/70B 峰值 2.9%/2.7%；GSM8K 89.4% 对 89.6%，p=0.776 不显著。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>top-k/top-p 截断未实现，top-p 不能按 tile 分解。</li>
+<li>大 batch 下 Triton 矩阵乘不如 cuBLAS，B=256 时 FI2 在 Hopper 上反超。</li>
+<li>大模型收益受 LM-head 占解码耗时比例封顶；对数概率需可选模式额外计算。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>「化简为可分解归约再融合进 epilogue」的模式可迁移到其他逐行统计量场景；先用 I/O 模型估下限，再用 profiling 找独立 kernel 的真实占比，避免把收益归错因。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
