@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.309 Goomba Lab:别只比交叉熵,架构改进要报计算效率,换数据混合涨到7倍以上 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.309 Goomba Lab:别只比交叉熵,架构改进要报计算效率,换数据混合涨到7倍以上</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://goombalab.github.io/blog/2026/compute-efficiency/">https://goombalab.github.io/blog/2026/compute-efficiency/</a></div>
+<h1>No.309 Goomba Lab:别只比交叉熵,架构改进要报计算效率,换数据混合涨到7倍以上</h1>
+<ul>
+<li>原文链接：https://goombalab.github.io/blog/2026/compute-efficiency/</li>
+<li>收藏日期：2026-12-19</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程、MFU</li>
+<li>一句话要点：计算效率是基线达到同样损失所需计算与实际计算之比，给基线在固定每参数 token 数的阶梯上拟合幂律后求逆得到；Ripple 阶梯中架构与优化改动约 1.7×、新数据混合跳到 7× 以上、Final 外推 20.8×，但基线少用一档拟合造成的 1.8% 损失误差就能把 20.8× 压到 5.5×。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>把工业界扩展方法学的核心指标讲透：定义、公式、固定 TPP 的理由、拟合敏感性都有具体数字，还用 Ripple 配方阶梯与 Mamba-3 的 BC 偏置两个真实案例演示趋势如何支撑放大决策。学术界固定 token 预算训多个规模的惯例为什么让趋势不可预测，也给了明确论证。</p>
+<h2>核心结论</h2>
+<ul>
+<li>定义：基线性能用幂律 L(C) = E + A / C^α 拟合（E 不可约损失、A 扩展系数、α 扩展指数），新方法损失 L′ 代入求逆，计算效率 G(L′) = (A / (L′ − E))^(1/α) / C′；1.2× 表示基线多花 20% 计算，0.8× 表示基线只需 80%，0.95× 到 1.05× 视为打平。另有 MFU 修正与墙钟修正变体，捕捉并行受限等代价。</li>
+<li>固定 TPP：Chinchilla 表明参数量与 token 预算应成比例增长，固定每参数 token 数各规模分配才可比；过度训练场景 MAI 报告 TPP 固定到 625（50T token、80B 激活参数），学术界用 20 合理。embedding 是否计入 TPP 仍有争议，一致即可，FLOPs 应含输出 embedding。</li>
+<li>趋势判读：计算效率跨规模平坦为正说明收益能保持，随计算量下降预示收益消失，单点损失比较看不到这些。</li>
+<li>Ripple 实证：v1.1 到 v1.6 改动约 1.7×，新数据混合跳到 7× 以上（相对 v1.6 超过 4×），Final 外推 20.8×；OLMo 3 超参数不最优，计算效率在约 10²⁰ FLOPs 急跌；pre-norm、全局 NoPE 加学习率冷却收益随计算量递增，value residual 收益从 1.25× 递减到 1.09×。拟合基于 Code dolma_stack，不反映训练分布。</li>
+<li>拟合敏感：v1.0 六档只用五档拟合，第六档损失低估 0.0217（1.8%），v1.1 最大运行增益从 1.09× 变约 0.8×，Final 从 20.8× 变 5.5×。</li>
+<li>学术惯例问题：固定 100B token 训 125M 到 1.3B，小模型过度训练远超大模型，趋势不可预测，对实际放大几乎没有指导意义；超参数与优化器设置与前沿的差距同样未解。</li>
+<li>Mamba 案例：BC 偏置替代短卷积，90M 与 125M 的正向轨迹预告 350M 打平（1.016×），无建模收益；Llama-3 分词拟合预测误差 0.002% 与 0.05%，Llama-2 分词原始拟合 E=0 导致 0.4% 损失误差、对应 0.93×，落在噪声范围之外。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>Ripple 拟合只基于 Code dolma_stack 一个数据集，不反映训练分布，作者明说团队决策比图更可信，部分改动趋势与最终决策相关性弱。</li>
+<li>Mamba 案例超参数未认真调、批大小可能离临界值较远、Llama-2 拟合靠回填不可约损失，不符合最佳实践，作者自承扩展流程多有不足。</li>
+<li>计算效率本身略带噪声，0.95× 到 1.05× 只能算打平；外推档（空心点）依赖基线幂律在拟合范围外成立。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>评估架构改动的标准动作：固定 TPP 跑扩展阶梯、幂律拟合基线并留点检验外推、逐规模报计算效率倍数看趋势，而不是单点比损失。</li>
+<li>拟合质量先行：阶梯档数、超参数最优性、不可约损失是否合理，直接决定效率结论是否翻转，1% 量级损失误差会被幂律放大。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
