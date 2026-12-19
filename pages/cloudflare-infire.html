@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.308 Cloudflare开源Infire:Rust推理引擎预填充快44%,PD分离靠RDMA搬KV缓存 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.308 Cloudflare开源Infire:Rust推理引擎预填充快44%,PD分离靠RDMA搬KV缓存</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://blog.cloudflare.com/open-sourcing-infire">https://blog.cloudflare.com/open-sourcing-infire</a></div>
+<h1>No.308 Cloudflare开源Infire:Rust推理引擎预填充快44%,PD分离靠RDMA搬KV缓存</h1>
+<ul>
+<li>原文链接：https://blog.cloudflare.com/open-sourcing-infire</li>
+<li>收藏日期：2026-12-19</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化、MoE 架构</li>
+<li>一句话要点：Cloudflare 把自研 Rust 推理引擎 Infire 以 Apache License 2.0 开源为参考实现；Kimi K2.7 Code 在 8 张 H200 上高并发预填充比 SGLang 0.5.18 快约 44%、解码快约 14%，PD 分离靠 Mooncake Transfer Engine 经 RDMA 直传 FP8 KV 缓存，但团队暂不用于新模型部署。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>自研推理引擎的完整账本：从单卡 Llama 3.1-8B 走到多卡 MoE 加 MLA 的 Kimi K2.7 Code，性能领先的量级、PD 分离的协议细节、以及最终放弃自研转回社区引擎的理由，都给了具体数字与机制。</p>
+<h2>核心结论</h2>
+<ul>
+<li>自研动机：GPU 贵且需求涨，Rust 自研换取对批处理、显存与 CUDA kernel 的控制，目标是每张 GPU 吞吐更高、少用卡且不牺牲延迟；同线项目还有 Omni（调度与同机部署）与 Unweight（权重显存）。</li>
+<li>模型适配路径：Llama 4 Scout 是第一个多卡模型（Workers AI 四张 H100，Infire 实现了但生产未用）；Kimi K2.5 是 MoE 多专家合并加 MLA 紧凑潜在 KV，K2.7 Code 架构兼容只需加载权重；做快靠智能体调 kernel 与交错请求改进流水线并行。</li>
+<li>基准：内部标准基准、每台 8 张 H200、隔离环境近生产，高并发档位预填充比 SGLang 0.5.18 快约 44%、解码快约 14%，首 token 时间更低。</li>
+<li>PD 分离三服务器：路由器协调事务并补采样种子；预填充侧 TP4 / PP2、解码侧 TP8 / PP1，各 8 张 H200；启动预分配 KV 页显存并注册 RDMA；解码侧独立分词算页数并回送目的地信息，预填充侧比对 token 数与摘要、检查布局兼容后传输，成功后释放页；无目的地时缓存保留最长 300 秒；无应用层认证，须放私有网络。</li>
+<li>传输量级：Kimi K2.7 Code BF16 缓存 8k token 约 4.50 GB、256k 约 144 GB（8 张 H200 合计），八条 400 Gb/s InfiniBand 理论 11.2 毫秒与 360 毫秒；Infire 只支持 FP8，体积与理想时间减半；Mooncake 用 C++，团队写了 Rust 绑定。</li>
+<li>放弃自研的理由：新模型迭代太快，Kimi K3.1 Pro 一代参数 1T 到 2.8T、注意力与数据类型全变；智能体能写适配代码，但提示、审查、测试、部署、监控仍是人力，挤占实验新想法的时间；生产与新想法回到 SGLang、vLLM 等社区引擎之上。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>基准为内部标准集与隔离环境，只给相对百分比，无绝对吞吐、延迟与负载构成数字，无法与公开基准对齐。</li>
+<li>Infire 在新模型与服务特性上落后主流引擎一代，开源定位是参考实现而非生产可用；PD 分离无应用层认证。</li>
+<li>性能领先的来源未拆解：kernel、批处理、流水线并行各贡献多少没有消融数据。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>PD 分离协议设计：解码侧先回送目的地页表，预填充侧传输前用 token 数加按序摘要加布局兼容三重校验防错配，传输回执带首 token，失败保留缓存有超时上限。</li>
+<li>自研引擎的决策框架：控制力换性能的收益要和模型迭代带来的适配人力成本一起算，社区引擎成熟后自研的边际价值快速衰减。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
