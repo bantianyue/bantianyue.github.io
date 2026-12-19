@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LMSYS SGLang在8张H200上1P1D跑DeepSeek-V4.1-Flash:尾部CUDA Graph加MegaMoE,端到端延迟降21%至24% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>LMSYS SGLang在8张H200上1P1D跑DeepSeek-V4.1-Flash:尾部CUDA Graph加MegaMoE,端到端延迟降21%至24%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://staging.lmsys.org/blog/2026-12-14-deepseek-v41-flash-h200-1p1d">https://staging.lmsys.org/blog/2026-12-14-deepseek-v41-flash-h200-1p1d</a></div>
+<h1>No.299 LMSYS SGLang在8张H200上1P1D跑DeepSeek-V4.1-Flash:尾部CUDA Graph加MegaMoE,端到端延迟降21%至24%</h1>
+<ul>
+<li>原文链接：https://staging.lmsys.org/blog/2026-12-14-deepseek-v41-flash-h200-1p1d</li>
+<li>收藏日期：2026-12-19</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：SGLang、DeepSeek、PD分离、MoE、CUDA Graph</li>
+<li>一句话要点：8 张 H200 的 1P1D 部署逐段优化，尾部 CUDA Graph、FP8 Indexer 加键复用、MegaMoE、MegaMHC、MegaGate 叠加后，命中率 0.93 时平均端到端延迟降 21.05%至24.12%，双机 PD 协调再让中位 TTFT 降 9.36%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>SGLang 乘 DeepSeek 的 PD 分离调优实录，逐项给出对照口径与未解释项：尾部图后 TPOT 上升未隔离、FP8 早期构建 LongBench 差距未解释、缓存状态差异单独标注，是可复现的服务优化方法样本。</p>
+<h2>核心结论</h2>
+<ul>
+<li>尾部可断 CUDA Graph:八个负载平均 E2E 降 8.60%至21.56%，TTFT 全降、TPOT 升 3.90%至7.78%。</li>
+<li>FP8 Indexer 加验证键复用:分页打分时间降 19.55%，命中率 0.93 时 TPOT 四档全降。</li>
+<li>MegaMoE 融合分发、专家计算与组合，E2E 再降 8.10%至11.08%;MegaMHC 再降 3.11%至4.35%;MegaGate 降 0.04%至3.98%。</li>
+<li>并发 32、61,440 token 前缀时 E2E 从 3,882.58 降到 2,976.02 毫秒，每请求省 906.56 毫秒，首 token 前后各约一半。</li>
+<li>双机 AgentX 回放并发 96:PD 协调使平均 TTFT 降 4.80%、中位降 9.36%;EPLB 的 E8M0 字节视图修复已合入，TTFT 最高降 9.3%。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>部署与基线</h3>
+<p>四张 H200 预填充(TP4/CP4/EP4)、四张解码(TP4/注意力 DP4/EP4)，DSpark 投机、Mooncake 传 KV、16,384 token 分块，目标输入输出 65,536/512。基线命中率 0.93 并发 32:TTFT 1,392.72 毫秒、TPOT 4.873 毫秒每 token、E2E 3,882.58 毫秒，GSM8K 96.82%。</p>
+<h3>尾部图与 Indexer</h3>
+<p>尾部行数分桶捕获、请求时选桶回放，请求相关元数据在急切断点更新;降幅含种子与 KV 容量固定等部署改动。Indexer 在验证行间共享解包键并以 FP8 打分，保留各自因果上限;并发 8 时 E2E 反升 0.96%，源于首批请求平均等首 token 10.43 秒。</p>
+<h3>Mega 系列融合</h3>
+<p>MegaMoE 把 MXFP4 权重加载时重打包为 SM90 布局，激活 FP8 直写对称通信缓冲;MegaMHC 在子层边界一次算残差更新、混合系数与 RMSNorm，算子快 1.40 至 1.43 倍;MegaGate 把路由输出与 FP8 激活直写 MegaMoE 缓冲，只在解码开启。</p>
+<h3>PD 协调与 EPLB</h3>
+<p>握手完成前启动预填充，解码提前发布目标地址，前缀与后缀经不同网卡并行到达。EPLB 迁移时 E8M0 尺度以字节视图收发，绕开 NCCL 无该数据类型映射的问题，字节相等回归通过。</p>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
