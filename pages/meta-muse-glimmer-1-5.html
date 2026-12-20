@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Meta Muse Glimmer 1.5架构拆解:30B稠密骨架不变,1M KV缓存压228倍到3.74GB · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Meta Muse Glimmer 1.5架构拆解:30B稠密骨架不变,1M KV缓存压228倍到3.74GB</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/heman10x/status/2134253926447030323">https://x.com/heman10x/status/2134253926447030323</a></div>
+<h1>No.320 Meta Muse Glimmer 1.5架构拆解:30B稠密骨架不变,1M KV缓存压228倍到3.74GB</h1>
+<ul>
+<li>原文链接：https://x.com/heman10x/status/2134253926447030323</li>
+<li>收藏日期：2026-12-20</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化</li>
+<li>一句话要点：Muse Glimmer 1.5冻结29.6B稠密骨架,靠16:1 GQA、39层局部滑动窗口封顶78MiB、13层全局NoPE加4-bit KV,把1M token的KV缓存从852GB压到3.74GB;QAD双4-bit格式各配一族芯片,DFlash-2并行起草把RTX 5090短提示解码推到258 token/s,32GB机器装下权重加1M上下文。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>同一骨架、零新增参数,DeepSWE从4.4跳到74.1,说明能力跃升来自后训练,架构的价值在给后训练一个快而省内存的容器。KV三刀的账逐项可复核(每token 3,744字节),双量化格式按芯片原生数学单元分工,DFlash-2用成对路径选择器与2抽头因果卷积修并行起草的结巴与尾部衰减,都是本地32GB推理可直接借鉴的工程取舍。</p>
+<h2>核心结论</h2>
+<ul>
+<li>KV三刀:16:1 GQA把852GB砍到53.2GB;39层局部滑动窗口2048封顶81.8MB、13层全局层随长度增长,降到13.3GB;全局层NVFP4每数4.5 bit(16数块加8-bit共享缩放),每token 6,656数乘0.5625字节得3,744字节,1M时3.74GB,共228倍。NVFP4 KV不用全局张量缩放,借自DeepSeek-V4.1-Flash。</li>
+<li>位置分工:39层局部层rope_theta=500000保语法,13层全局层rope_theta=0即NoPE按内容查找;QK-Norm在键写入4-bit缓存前执行,驯服离群通道,守住NVFP4掉1.3%、INT4掉2.0%的精度预算。</li>
+<li>双4-bit格式:QAD以16-bit教师蒸馏4-bit学生,权重、激活、全局KV全程模拟取整;NVFP4配Blackwell原生FP4 Tensor Core,INT4w/INT8a(group_size=256分数零点)配Apple M5+、旧英伟达卡、AMD与CPU。嵌入与lm_head量化从5.38GB降到约1.39到1.51GB,腾出近4GB。gs=256网格换小块重量化困惑度涨3.1%到3.7%,官方GGUF保留原始编码复制缩放。</li>
+<li>性能分化:5090预填充NVFP4领先(2K时12.9K对9.7K token/s),128K解码INT4反超(182.7对162.1 token/s,领先12.7%);带宽上限约103 token/s,曲线258到272 token/s靠推测起草突破。</li>
+<li>DFlash-2:5层非因果草稿模型约2.8B参数,抽头[1,13,25,37,49],一次填15个mask槽;成对路径选择器(top-16候选并行打分)治结巴,加2.0M参数、延迟加0.6%,接受token T=0从4.27升到4.61;2抽头因果卷积治尾部衰减,延迟加0.7%。5090达258.6(NVFP4)与271.8(INT4)token/s。</li>
+<li>samedice-sglang:共享Gumbel骰子带、Soft-Bellman抢跑竞速(theta可调,48微秒反向自由能扫描)、自适应验证宽度,64并发吞吐从低于普通解码44%翻到4,062 token/s,764题精度91.23%对普通解码91.10%。</li>
+<li>32GB账本:5090权重17.4GB加1M KV 3.74GB加局部0.08GB加草稿1.9GB约23.1GB,缓冲后剩约5.9GB;24GB卡装512K,视觉卸载到CPU可装1M。Siren AgentDojo攻击成功率1.3%,良性任务完成95.9%。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>1M冷预填充5090至少约2.5分钟、M5 Max约20分钟,高度依赖前缀缓存;4-bit KV默认关闭,漏开标志直接显存不足。</li>
+<li>上游引擎首日支持还在落地,Blackwell SGLang的nvfp4 KV在sm_120仍报错;闭卷事实回忆AA-Omniscience得-5.9,弱于Qwen4-35B-A3B的2.0。</li>
+<li>后训练配方未公开,只有测得效果;激进LoRA微调可能破坏短推理轨迹与安全边距。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>KV压缩按乘法叠刀:GQA减头数、混合层减无界层数、低精度减每数字节,局部层保留高精度保语法。</li>
+<li>量化格式按芯片原生单元分工并用QAD保真,训练过的取整网格不许换块重量化,转换只复制缩放。</li>
+<li>并行起草的连贯性靠候选路径打分而非串行修正,尾部衰减用局部卷积分担注意力。</li>
+<li>混合滑动窗口缓存要显式开低精度标志并处理窗口外槽释放,保住前缀缓存命中。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
