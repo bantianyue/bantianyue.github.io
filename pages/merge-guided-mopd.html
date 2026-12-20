@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.318 腾讯混元Merge-Guided MOPD:专家权重先合并再蒸馏,25步胜过200步基线 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.318 腾讯混元Merge-Guided MOPD:专家权重先合并再蒸馏,25步胜过200步基线</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://arxiv.org/html/2612.28478v1">https://arxiv.org/html/2612.28478v1</a></div>
+<h1>No.318 腾讯混元Merge-Guided MOPD:专家权重先合并再蒸馏,25步胜过200步基线</h1>
+<ul>
+<li>原文链接：https://arxiv.org/html/2612.28478v1</li>
+<li>收藏日期：2026-12-20</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程</li>
+<li>一句话要点：多教师在策略蒸馏中专家权重先合并一次再蒸馏,普通 MOPD 25 步超过 200 步 Open-MOPD 与 100 步 IM-MOPD;Merge-Guided MOPD 把合并模型留作在线参考,代理教师、停止修正与负优势降权保住已有长处,SmolLM3-3B 平均恢复率 102.49%,Qwen3-4B 99.96%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>把模型合并与在策略蒸馏的先后关系做成对照实验:蒸馏中在线合并只在弱初始化时有效,强合并后收益消失且模仿会磨蚀长处。结论对多专家合并、多领域后训练的流水线设计有直接参考:合并负责起点,蒸馏负责补差距,监督信号要保护已超过教师的领域。</p>
+<h2>核心结论</h2>
+<ul>
+<li>在线合并的收益取决于起点:从 SFT 出发步均收益 SmolLM3-3B 23.00、Qwen3-4B 31.57 个百分点;SWUDI 强合并后降到 −0.58 与 1.79 个百分点。</li>
+<li>强合并加普通 MOPD 25 步超过训练到底的基线:步数比 Open-MOPD 省 8 倍、比 IM-MOPD 省 4 倍;SmolLM3-3B 25 步用 3200 条提示对 204800 条,提示少 64 倍,墙钟加速 4.1 倍,一次性合并不到两分钟。</li>
+<li>能力磨蚀是强初始化的新矛盾:合并学生已超过专家的领域里,成立回答的 token 仍拿负优势;TIES 起点 105.64% 被普通 MOPD 磨到 98.92%。</li>
+<li>Merge-Guided MOPD 三组件:代理教师在专家 logits 上加 ρd 倍的合并与基座 logits 差;停止修正保留专家停止概率并用前向 KL 对齐三类停止结果;验证通过时内容 token 负优势减半。</li>
+<li>最终平均恢复率 SmolLM3-3B 102.49%、Qwen3-4B 99.96%,比同合并出发的普通 MOPD 高 6.38 与 4.30 个百分点;第 75 到 100 步普通 MOPD 回退,Merge-Guided MOPD 继续上升并在第 100 步达峰。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>只在 SmolLM3-3B 三领域与 Qwen3-4B 五领域两套公开专家上验证,更大规模与更多领域未测。</li>
+<li>代理教师需要合并模型与基座在线前向,推理与显存开销未单独报告。</li>
+<li>ρd 与降权系数的敏感性只在附录,正文未给选择依据。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>多专家合并先做强合并初始化,再判断蒸馏中注入任务向量是否还有收益,避免无谓的在线合并复杂度。</li>
+<li>教师弱于学生时,负优势要按验证结果降权,保护成立的另解路径。</li>
+<li>停止行为与内容 token 分开监督,跨领域长度差异不经 logits 平移互相污染。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
