@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.310 OpenAI只看文档28小时写出陌生芯片核:Kimi-K3 MLA达97% roofline,DeepSeek解码最高提速116% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.310 OpenAI只看文档28小时写出陌生芯片核:Kimi-K3 MLA达97% roofline,DeepSeek解码最高提速116%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://openai.com/index/faster-inference-with-etched/">https://openai.com/index/faster-inference-with-etched/</a></div>
+<h1>No.310 OpenAI只看文档28小时写出陌生芯片核:Kimi-K3 MLA达97% roofline,DeepSeek解码最高提速116%</h1>
+<ul>
+<li>原文链接：https://openai.com/index/faster-inference-with-etched/</li>
+<li>收藏日期：2026-12-20</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、AI Agent</li>
+<li>一句话要点：Etched 架构与编程环境不在 OpenAI 模型训练数据中，只给编程模型与架构文档，模型 28 小时从零写出数值准确的 Kimi-K3 门控 MLA 核并优化到 roofline 的 97%（余弦相似度大于 0.999）；在专家已优化基线上，30 小时把 Kimi-K3-2.8T 单芯片预填充吞吐再提高 14.2%，DeepSeek-V3.1 671B 解码并发 1/16/256 分别提速 27%/49%/116%，并发 8 的 Kimi KDA 解码核比工程师基线快 21.25%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>Agent 优化 Kernel 的标杆案例：输入条件被刻意收紧到只有文档、硬件不在训练数据内，结果仍达到接近 roofline 与专家基线之上的水平。四个结果覆盖从零写核、预填充、解码三类任务，且都带数值正确性指标（余弦相似度、KL 散度），不是只报速度。</p>
+<h2>核心结论</h2>
+<ul>
+<li>从零写核：Kimi-K3 门控 MLA 核 28 小时到 roofline 的 97%，余弦相似度大于 0.999；roofline 按算力与内存带宽上限估算性能天花板。曲线呈阶梯式爬升，约 16 小时过 64%、末段跳到 97%。</li>
+<li>预填充再优化：起点是核工程师专家与 AI 智能体共同优化过的 Kimi-K3-2.8T 实现，模型 30 小时把单芯片预填充吞吐再提高 14.21%，余弦相似度大于 0.999。</li>
+<li>解码提速：DeepSeek-V3.1 671B 并发 1/16/256 分别提速 27%/49%/116%，KL 散度均不超过 0.015；并发越高提升越大。</li>
+<li>跨核泛化：并发 8 的 Kimi KDA 解码核相对工程师基线提高 21.25%，约 43 小时墙钟时间；方法靠实测反馈判断改动是否有效，对不同类别的核都能迁移。</li>
+<li>时间尺度：历史上团队数周、数月的核开发与调优被压缩到数小时、数天。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>只报相对提升与 roofline 占比，没有绝对吞吐、延迟、芯片规格与负载细节，无法与 GPU 基线横向比较。</li>
+<li>模型版本、智能体框架、每轮迭代成本、人工介入程度均未披露；28 至 43 小时是墙钟时间，算力消耗未知。</li>
+<li>正确性只给了余弦相似度与 KL 散度两个汇总指标，没有逐 token 一致性或下游任务质量数据。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>新硬件适配的新默认路径：先给模型文档加实测反馈回路自动写核与调优，工程师转去做审查与边界把关。</li>
+<li>评估 Agent 写核要同时报三件套：相对 roofline 或专家基线的提升、数值正确性指标、墙钟时间，缺一不可比。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
