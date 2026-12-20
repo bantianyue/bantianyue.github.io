@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.314 AMD FlyDSL MegaMoE单核融合通信与计算:DeepSeek EP8解码快2.0到2.5倍,预填充快1.6到2.5倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.314 AMD FlyDSL MegaMoE单核融合通信与计算:DeepSeek EP8解码快2.0到2.5倍,预填充快1.6到2.5倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://rocm.blogs.amd.com/software-tools-optimization/flydsl_mega_moe_ep/README.html">https://rocm.blogs.amd.com/software-tools-optimization/flydsl_mega_moe_ep/README.html</a></div>
+<h1>No.314 AMD FlyDSL MegaMoE单核融合通信与计算:DeepSeek EP8解码快2.0到2.5倍,预填充快1.6到2.5倍</h1>
+<ul>
+<li>原文链接：https://rocm.blogs.amd.com/software-tools-optimization/flydsl_mega_moe_ep/README.html</li>
+<li>收藏日期：2026-12-20</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、MoE 架构</li>
+<li>一句话要点：AITER MegaMoE EP 把分发、GEMM1、GEMM2、回程与合并放进每卡一个 FlyDSL 核，直接写对端显存、就绪按行/tile/token 发信号；DeepSeek-V4.1-Flash EP8 解码带共享专家快 2.0 到 2.5 倍，EP4 预填充快 1.6 到 2.5 倍，记录路由收益大于均匀路由，K 循环占最忙 rank 时间 52% 且接近 MFMA 速率。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>通信计算融合的完整工程样本：256 工作组三角色、MoRI 对称内存直写、纪元标签计数、感知 XCD 认领、共享专家塞空闲窗口且逐位一致，外加 MFMA 节拍、冷权重读、最忙 rank 三个上限测量。优化清单按硬件效应分组，每项有微秒级效应数字。</p>
+<h2>核心结论</h2>
+<ul>
+<li>结构：大输入核 256 工作组（每 CU 一个、8 wave），协调者/生产者/消费者三角色最后汇入同一认领循环；EP8 例子 8 rank × 48 专家、模型维 5120、中间维 2304、top-6，GEMM1 tile 128×512，每工作组 LDS 约 154 KiB。</li>
+<li>协议：行按 (token, 目的地) 发一次加 8 字节路由头，回程量化发送；到达按行、tile、token 计数，计数高位带启动纪元，无启动握手；直写存储加工作组作用域排序加单个原子，避开约 6 微秒一次的设备作用域 release。</li>
+<li>硬件用法：缩放 16×16×128 MFMA（A8W4/A4W4 × MXFP4 权重），GEMM1 尾声 SwiGLU 后寄存器内重新量化为 MXFP8，无 BF16 中间张量；权重列带固定 XCD 的 L2；激活直达 LDS、K 循环软件流水。</li>
+<li>共享专家：切成单工作组单元，在五个空闲窗口认领，同步全 rank 本地，合并按 tile 等；与稠密路径逐位一致。630 行记录 A8W4 融合层带共享专家 343.5 微秒、不带 332.2 微秒，单独稠密共享专家给分阶段路径加 57.7 微秒。</li>
+<li>路线：每 rank 409 行起大输入核更快（含 EPLB 布局）；小路线双缓冲跨 rank 状态、本地槽计数器、成对单元。路线切换改变回程格式与输出最后几位。</li>
+<li>结果：EP8 解码记录路由 A8W4 630 行 728.2 降到 332.2 微秒（2.19 倍），带共享专家 785.9 降到 343.5（2.29 倍）；EP4 预填充 2048 到 32768 行快 1.6 到 2.5 倍，16384 行记录路由 A8W4 9.896 降到 4.235 毫秒（2.34 倍）、A4W4 8.476 降到 3.479（2.44 倍）。</li>
+<li>上限：A8W4 热 tile 每 K 步约 1.98 微秒对 MFMA 下限 1.74 微秒；冷权重读受加载发射限制，256 工作组约 5.9 TB/s，至多 32 行的短 tile 约占最忙 rank 时间 16%；记录路由各 rank 负载 0.25 到 1.00 倍最忙 rank，其他 rank 合并自旋 145 到 187 微秒。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>每个布局单独调优，解码细化只针对 EP8 DeepSeek-V4.1-Flash，预填充只测 EP4；其他布局未重测，未覆盖调用回退分阶段路径。</li>
+<li>大核用满 LDS 与向量寄存器预算，深权重前瞻等想法因溢出落败；调优维护成本随布局数增长。</li>
+<li>zipf 路由下单 rank 负载约 2.7 倍下一 rank，核内调度挽回有限，需框架侧 EPLB。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>同步粒度降到工作单元：就绪计数器、纪元标签、直写加单原子发布、感知缓存域的认领顺序，可迁移到其他跨 GPU 融合核。</li>
+<li>先测上限再优化：MFMA 节拍、冷读带宽、最忙 rank 分解三界决定剩余时间该投向调度还是算法。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
