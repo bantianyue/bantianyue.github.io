@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.319 AWS与英伟达GRAFT:全失败组只给第一处错误一句提示,GRPO相对提升16% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.319 AWS与英伟达GRAFT:全失败组只给第一处错误一句提示,GRPO相对提升16%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://graftrl.github.io/">https://graftrl.github.io/</a></div>
+<h1>No.319 AWS与英伟达GRAFT:全失败组只给第一处错误一句提示,GRPO相对提升16%</h1>
+<ul>
+<li>原文链接：https://graftrl.github.io/</li>
+<li>收藏日期：2026-12-20</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程</li>
+<li>一句话要点：GRPO 一组 rollout 全部失败时优势全为零,GRAFT 让更强裁判模型指出第一处错误轮次并给一句文本提示,策略自己重写该轮并独立续写,重试自成一组训练;Qwen3.5-9B 训练 160 步,SWE-Bench Pro V2 达 57.9% mean@3 相对 GRPO 提升 16%,Terminal-Bench 2.1 达 24.0% 相对最强基线提升 7%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>全失败组是 RLVR 长程任务的信号黑洞:28% 的组每条 rollout 都失败,GRPO 只能过滤。GRAFT 的处理不引入教师 logits、不训练教师 token,只用一句文本提示改变采样分布的起点,把无奖励组转成有成有败的混合组。提示位置(第一处错误)与纠正归属(策略自己写)两个设计同时解决信号缺失与离策略熵爆炸,对智能体 RL 后训练有直接参考。</p>
+<h2>核心结论</h2>
+<ul>
+<li>机制:裁判定位第一处错误轮次 k 并给提示 u,环境恢复到该轮之前,策略带提示重采样替代动作(丢弃提及提示的采样),其后不带提示独立续写;至多重试 2 次,成功即停。</li>
+<li>学习:原始组与重试组分别组内评分;重试只训练替代动作与续写,恢复前缀只作上下文;从不训练裁判 token 或对数概率,替代动作按采样时上下文(含提示)训练。</li>
+<li>救回率:前 56 步裁判接手 1344 条失败 rollout,253 条(19%)被救回;1926 组中 535 组(28%)全失败,其中 41 组产出至少一条通过 rollout;111 个有救回的组通过率从 16.4% 升到 31.0%。</li>
+<li>基准:SWE-Bench Pro V2 57.9% mean@3,相对 GRPO 50.0% 提升 16%,且 GRPO 每任务 rollout 是两倍(16 对 8),每步中位耗时 19.7 分钟对 GRAFT 10.6 分钟;Terminal-Bench 2.1 24.0%,相对 PivotOPD 22.5% 提升 7%、相对 GRPO 19.1% 提升 25%。</li>
+<li>谁写纠正轮次决定稳定性:裁判直接写第 k 轮(GRAFT-edit)100 步熵涨 231%,策略自己重写涨 33%,GRPO 降 22%。</li>
+<li>理论:任务分 D编辑、D无编辑、D无解 三集;不允许编辑时 D编辑 上最优策略通过概率为零,允许编辑严格为正,期望奖励不降、训练分布给 D编辑 正概率时严格提升。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>初步结果,每种方法单次训练运行,单个 9B 模型与两个基准,Terminal-Bench 只有 89 个任务、与 PivotOPD 差距 1.5 个百分点小于运行间标准差 1.7 个百分点。</li>
+<li>救回率 19% 依赖裁判提示质量,离线优化提示可到约 27%,尚未带进训练。</li>
+<li>配方部分细节未公开;理论只刻画能使用修复时的最优返回,不刻画纠正迁移到无辅助尝试的条件。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>全失败组不要直接过滤:用外部模型定位第一处错误加文本提示重采样,重试自成一组,GRPO 目标不变。</li>
+<li>纠正动作必须由策略自己采样,教师只给提示不写 token,避免单轮离策略导致的熵爆炸。</li>
+<li>黑盒裁判只需文本接口,不需要权重与 token 概率,可直接用更强的闭源模型疏通训练。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
