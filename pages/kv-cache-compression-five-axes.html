@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.321 KV缓存压缩五条轴:Jenga、GQA、MLA、KIVI与跨循环折叠,32KB压到10.09KB · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.321 KV缓存压缩五条轴:Jenga、GQA、MLA、KIVI与跨循环折叠,32KB压到10.09KB</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/heman10x/status/2132133635675639985">https://x.com/heman10x/status/2132133635675639985</a></div>
+<h1>No.321 KV缓存压缩五条轴:Jenga、GQA、MLA、KIVI与跨循环折叠,32KB压到10.09KB</h1>
+<ul>
+<li>原文链接：https://x.com/heman10x/status/2132133635675639985</li>
+<li>收藏日期：2026-12-20</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化</li>
+<li>一句话要点：KV缓存压缩拆成分配、列宽、格精度、保留行数、跨缓存共享五条独立轴;在Inkling-2-Mini上逐条量化,全上下文KV从每token 32.00KB经FP8降到16.25KB,零训练跨循环LLA叠加UINT4降到10.09KB,缩小3.17倍,召回30/32与Top-1 98.44%几乎无损。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>同一块缓存网格模型把Jenga分配、GQA与MLA列宽、FP8与KIVI精度、H2O类淘汰、xKV与跨循环共享放进一个可复核的账本:48块网格里8块FULL增长、40块SWA封顶,配置账1,187.66MB与llama.cpp实测缓冲区逐项对照,分配填充与计算工作区的隐藏内存也被拆开。五轴同尺对比区分实测、建模与假设,部署顺序按风险排,证据边界写明。</p>
+<h2>核心结论</h2>
+<ul>
+<li>网格账:内存等于网格数乘保留行数乘存储列数乘每格字节加预留浪费。Inkling-2-Mini磁盘24层、中间12层循环三遍成48次访问;8块FULL每token 32.00KB线性增长,40块SWA在1,024行封顶160MB,局部滤波器固定3.66MB,32K配置账1,187.66MB。</li>
+<li>实测缝隙:llama.cpp默认-b 512时SWA预留240MB多50%,Metal计算工作区3,404MB触发16GB Mac换页,解码从17.5跌到1.2 token/s;降到-b 64 -ub 64工作区缩到425MB,恢复18.4 token/s。</li>
+<li>轴1分配:Jenga两级LCM大页2,560KB装1个SWA块或5个FULL块,请求感知打包与LRU锁步淘汰保前缀缓存;原版vLLM在Llama 3.2 11B Vision浪费79.6%,Jenga吞吐最高4.92倍,vLLM V1混合KV缓存管理器已原生提供。</li>
+<li>轴2列宽:GQA-8每token 32.00KB、128K上限13条,MQA假设4.00KB上限85条但训练不稳且张量并行要复制;MLA存512宽潜变量加64宽RoPE位置通道共576数,DeepSeek-V2每token 67.5KB比MHA降98.24%,解耦RoPE保住权重吸收。</li>
+<li>轴3精度:KIVI让Key逐通道纵向量化、Value逐token横向量化,FP16残差窗口承接流式解码;FP8每token 16.25KB上限25条,KIVI-4建模10.00KB上限39条,KIVI-2建模6.00KB上限61条。</li>
+<li>轴4行数:H2O、SnapKV、PyramidKV训练后猜测淘汰,猜错永久删行,生产上先用尽分配、精度与架构等低漂移轴。</li>
+<li>轴5跨缓存:LLA把blk.11与blk.17三轮循环经KQ-SVD折成共享潜变量,感知注意力汇聚点的Triton内核把误差压到4.0e-7;LLA+FP8每token 12.06KB召回31/32,LLA+UINT4每token 10.09KB、KL 0.00846、召回30/32,吸收式解码A100最高快1.505倍。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>128K并发上限是56.4GB空闲显存的容量建模,不是端到端128K服务实测,省略碎片、调度余量与预填充工作区。</li>
+<li>检索只有32条提示词定向筛查,不是完整RULER;与直接全8块4比特KV的正面对比、原生FP8在SM89/SM90/SM120的延迟均未测。</li>
+<li>A100无原生FP8张量核心,软件反量化FP8潜变量速度只有0.62到0.70倍。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>先数逻辑访问次数不数磁盘层数,配置账与启动日志对照,分开活跃KV、环形填充与计算工作区。</li>
+<li>部署按风险顺序:先修分配浪费,再测FP8,再降4比特或2比特量化,选型期定MLA,淘汰与跨缓存共享留给定向负载。</li>
+<li>量化方向按数据脾气选:Key离群在列就逐通道,Value重要性在行就逐token,残差窗口承接流式生成。</li>
+<li>循环模型的重复轮次高度相关,可跨轮次低秩折叠并与量化叠加,吸收式打分要处理注意力汇聚点的均值偏移。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
