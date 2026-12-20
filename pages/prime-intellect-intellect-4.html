@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.315 Prime Intellect INTELLECT-4:284B MoE异步RL后训练,2万条rollout并行,失配KL低于0.007 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.315 Prime Intellect INTELLECT-4:284B MoE异步RL后训练,2万条rollout并行,失配KL低于0.007</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.primeintellect.ai/papers/intellect-4.pdf">https://www.primeintellect.ai/papers/intellect-4.pdf</a></div>
+<h1>No.315 Prime Intellect INTELLECT-4:284B MoE异步RL后训练,2万条rollout并行,失配KL低于0.007</h1>
+<ul>
+<li>原文链接：https://www.primeintellect.ai/papers/intellect-4.pdf</li>
+<li>收藏日期：2026-12-20</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程、并行策略（训练）、并行策略（推理）、MoE 架构、AI Agent</li>
+<li>一句话要点：284B 总参数、13B 激活的 MoE 由 DeepSeek-V4-Flash-Base 后训练，136B token SFT 后接约 21,400 个可验证任务的异步 RL，456 张 B200 上 1,130 步、9.5 天、2 万条 rollout 并行；双向 KV 传输复用约 99% 提示词 token，推理每 GPU 输出达 vLLM 默认 3.37 倍，精确分数居中加支持集与路由重放把陈旧度 64 步下失配 KL 钉在 0.007 以下，14 个 Agent 基准 13 个超过同基座对照模型。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>开放 Agent 后训练整栈的完整样本：prime-rl 异步解耦推理、训练与编排，verifiers 环境加 microVM 沙箱跑数万并发 rollout，Data Factory 生成与校准任务，渲染器做 token 级隔离防注入，RLM harness 把持久 Python 内核、程序化工具调用、递归子 Agent 与上下文压缩协同训练进策略。权重与核心栈一并开源，可复现性本身是卖点。</p>
+<h2>核心结论</h2>
+<ul>
+<li>模型与数据：284B-A13B MoE、1M 上下文、三档推理强度；SFT 5,257,333 条序列、74.0B token（35.5B 可训练），软件工程占可训练 token 45.5%、搜索 27.8%；RL 约 21,400 个可验证任务，软件工程约 14,500 个。</li>
+<li>异步循环：264 张推理 GPU（13 预填充节点加 20 解码节点）对 192 张训练器 GPU，2 万条 rollout 在飞，单条长达 48 小时；陈旧度界 64 步，超界整条丢弃，其余失配在损失里修正。</li>
+<li>推理：预填充解码分离加粘性路由器，双向 KV 传输约 99% 提示词 token 跨轮复用；MXFP8 权重、FP8 KV、DSpark 推测解码接受长度约 2.38；采样支持集 GPU 内捕获代价约 2% 吞吐；路由存进 KV 缓存让 R3 开销从 20% 降到 1% 以内；主机路径优化解码步时 42.2 ms 降到 20.1 ms；完整配置每 GPU 输出 1,561 token/s、vLLM 默认 3.37 倍，1,300 并发会话 p90 轮次延迟 9.4 s。</li>
+<li>训练器：HSDP 加 FSDP2，节点内 8 路专家与上下文并行，稀疏注意力只交换 halo 与压缩条目；微批按 FLOPs 均衡；Mega MoE 加 LLEP 极端不均衡快至多 5.3 倍、真实倾斜平均 1.22 倍；MXFP8 QAT 加随机舍入处理 FP8 网格主权重；中位数 944k token/s、每 GPU 4.9k token/s、22.5% MFU；权重逐层广播约 43 s，暂停不丢会话。</li>
+<li>沙箱与 rollout：microVM 峰值并发超过 60,000 个、总服务超过 8,000 万个、每分钟创建超过 7,000 个、95% 启动恢复快照；拦截服务器在沙箱外构建轨迹，Agent 改不了自己的轨迹；rollout 检查点保存中位数 30 s。</li>
+<li>渲染器：结构、通道、字段三类特殊 token，环境块与 Agent 轮次交替，只有渲染器能发结构 token，工具输出里的字面标签变不成控制 token；只追加渲染保证每轮提示词是下一轮确切前缀。</li>
+<li>RLM harness：Agent 即进程、监督者即内核，持久 IPython 内核，模型只有 ipython 与 wait 两个原生工具，其余工具是内核里的 Python 函数；子 Agent 共享四槽位池，收件箱加睡眠唤醒加订阅替代轮询；上下文压缩无次数上限，摘要失败奖励 −1。</li>
+<li>RL 稳定性：IcePop 带 [0.2, 5.0] 加精确分数居中，截断支持集 top-p 0.99、top-k 512 上居中求和确切；GRPO 无标准差归一化，提示词均值聚合；路由重放降失配 KL 60%；超过 1,000 步失配 KL 低于 0.007，阈值 0.01。</li>
+<li>长度惩罚：线性成本 c 等于输出 token 加 0.5 倍新输入 token，权重按 SFT 前沿斜率拟合，low 4.7×10⁻⁶、high 2.8×10⁻⁶、max 0.5×10⁻⁶；全解全未解组与违规不收费。</li>
+<li>结果：DeepSWE pass@1 max 38.0% 升到 56.6%、low 19.6% 升到 43.6%，结束时 low 超过起点 max 且 token 少 33%；14 基准 13 个超过 DeepSeek-V4-Flash-0731，六模型总分第一、七个单项第一，SWE-sweep 2.35 对 0.47、ProgramBench 16.5 对 6.5、APEX-Agents 64.3 对 55.3、HLE-Diamond 68.3 对 63.9；同权重 Harness Tax 中 Prime Agent 71.6% 通过率、每 episode 0.067 美元，Pi 63.0% 对 0.054 美元，Claude Code 66.7% 对 0.192 美元。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>纯文本模型，视觉内容靠工具转文本；知识截止随基座；top-p 等于 1 时有退化重复循环，推荐 0.95。</li>
+<li>评测 harness 不一致：INTELLECT-4 用原生 Prime Agent，对照模型用各自生产 harness，协同训练收益需同权重对照拆分，Harness Tax 只测工具调用开销代理。</li>
+<li>理论推理成本是架构式近似，稀疏注意力系数 0.65 为估计值，不是实测服务成本。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>异步 RL 三件套：陈旧度设界整条丢弃、采样支持集重放、路由重放加精确分数居中，高陈旧度与数值失配分开治。</li>
+<li>多轮 Agent 服务：会话粘性加双向 KV 传输加路由进 KV 缓存，99% 提示词复用与近零开销 R3 同时拿到。</li>
+<li>token 级渲染隔离：结构 token 只能由渲染器发出，内容编码为纯文本，防注入与只追加前缀复用一并解决。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
