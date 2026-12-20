@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.317 Gimlet异构推理云:GB300做预填充,Cerebras晶圆做解码,每兆瓦吞吐最高6倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.317 Gimlet异构推理云:GB300做预填充,Cerebras晶圆做解码,每兆瓦吞吐最高6倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://gimletlabs.ai/blog/gpus-to-wafers">https://gimletlabs.ai/blog/gpus-to-wafers</a></div>
+<h1>No.317 Gimlet异构推理云:GB300做预填充,Cerebras晶圆做解码,每兆瓦吞吐最高6倍</h1>
+<ul>
+<li>原文链接：https://gimletlabs.ai/blog/gpus-to-wafers</li>
+<li>收藏日期：2026-12-20</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化</li>
+<li>一句话要点：Gimlet 把英伟达 GB300 NVL72 与 Cerebras CS-3 拼进同一座数据中心做生产推理,GPU 处理预填充、晶圆级系统处理解码,吞吐达到同构 Cerebras 部署的 6 倍、每兆瓦吞吐效率最高提升 6 倍;KV 缓存经 RoCE 逐层流水传输,关键路径只剩几毫秒、约占首 token 时间的 1%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>异构预填充解码分离从理论走到生产的第一手记录:物理层(液冷水温、风冷热量、后端网络)、硬件配比(未缓存输入与输出 token 比例、动态挪活)、KV 交接(逐层流水、布局与格式转换)三层问题一次讲全。对 PD 分离与异构硬件推理部署都有直接参考价值。</p>
+<h2>核心结论</h2>
+<ul>
+<li>分工:GB300 NVL72 预填充池处理提示,Cerebras CS-3 解码池逐 token 生成;编排系统按两类硬件可用性与利用率动态调度,优化交互性与每兆瓦 token 吞吐。</li>
+<li>物理层:数据中心按 CS-3 水温设计,GB300 机架内 CDU 直接接受;GB300 机架约 15% 到 20% 功率、最高约 25kW 以风冷热量释放,CS-3 纯液冷,送排风路径需分别规划。GPU 与 CS-3 各连叶交换机,脊柱网络互联,KV 经 RDMA 传输。</li>
+<li>配比:以生产流量为参照,让两池支撑大致相同每秒请求数;关键变量是未缓存输入 token 与输出 token 比例。再在多种流量画像下建模候选配比,选对现有与预期工作负载都稳健的比例。</li>
+<li>动态挪活:流量偏预填充时把部分预填充挪到 CS-3,解码压满 Cerebras 时把部分解码挪到有余量的 GPU;变化过大时逻辑重分区,闲置 GPU 转服务不同 SLA 流量。配比从一次性押注变成运行时可调。</li>
+<li>KV 交接:预填充未完就开始传,GPU 算完一层 KV 立刻经 RoCE 发出并并行算下一层,关键路径只剩几毫秒、约占总 TTFT 的 1%。布局从英伟达内核的 [head, token, dim] 转 Cerebras 的 [token, head, dim],FP8/BF16 格式转换一并在 GPU 上完成,经 KVPortal 传进 Cerebras KVSS 后发控制消息启动解码。</li>
+<li>分离套分离:图像编码分离到专用 GPU,编码表示并入提示 KV;草稿模型预填充在 GB300 上与目标模型并行,解码交给 CS-3 并单独做一次 KV 传输。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>6 倍数字为厂商自报口径,未给出模型、流量画像与基线配置细节,无法独立复核。</li>
+<li>硬件配比的具体数值未披露,动态挪活的调度策略与切换开销未展开。</li>
+<li>注意力与 FFN 分离等新形式只提及未展开。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>逐层流水传 KV:算一层发一层,把跨硬件传输藏进预填充计算,关键路径压到 TTFT 的约 1%。</li>
+<li>布局与格式转换放在发送侧 GPU 上做,接收侧只收目标格式,避免解码侧多一跳处理。</li>
+<li>编排层支持跨硬件类型挪动预填充与解码工作,给多年期的硬件配比决策留运行时纠偏手段。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
