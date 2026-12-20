@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.316 Google Model Specializer:领域专家自己适配大模型,约5轮对话1.5小时跑完微调 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.316 Google Model Specializer:领域专家自己适配大模型,约5轮对话1.5小时跑完微调</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://research.google/blog/beyond-the-bottleneck-rapid-ai-prototyping-with-model-specializer/">https://research.google/blog/beyond-the-bottleneck-rapid-ai-prototyping-with-model-specializer/</a></div>
+<h1>No.316 Google Model Specializer:领域专家自己适配大模型,约5轮对话1.5小时跑完微调</h1>
+<ul>
+<li>原文链接：https://research.google/blog/beyond-the-bottleneck-rapid-ai-prototyping-with-model-specializer/</li>
+<li>收藏日期：2026-12-20</li>
+<li>星级：4⭐</li>
+<li>主题：AI Agent</li>
+<li>标签：AI Agent、训练核心流程</li>
+<li>一句话要点：Google Research 的自主智能体系统让领域专家用自己的数据适配大模型,自动做数据检查、SFT 与自动提示优化路由;13 个数据集模拟评测 98% 情况下问题定义、数据准备与策略推荐做对,端到端平均约五轮对话、1.5 小时以内,五核心任务开放权重平均 +11.7 个百分点、API 模型 +7.5 个百分点,独立审计智能体把每项指标与沙箱执行凭据核对、落不到代码输出就硬否决。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>把「领域专家做微调」最容易翻车的方法环节做成机器防线:划分泄漏、类别不均衡下的误导指标、格式错位,全部由状态机工作流关卡加独立审计智能体拦截,增益可信度先于调参效果。对自动化后训练管线与智能体评测设计都有直接参考价值。</p>
+<h2>核心结论</h2>
+<ul>
+<li>流程:与用户共同定义问题后,落实机器学习最佳实践与数据校验,在监督微调(SFT)与自动提示优化(APO)之间自动路由;模拟评测端到端约五轮对话、平均 1.5 小时以内,最快约 45 分钟。</li>
+<li>评测规模:13 个临床、生物医学与有益社会数据集;API 模型 Gemini 3.1 Flash Lite,开放权重 MedGemma 1.5 4B IT 与 Gemma 3 4B IT;98% 情况下定义问题、准备数据、推荐策略都有效。</li>
+<li>增益:五核心任务 76% 运行有提升,调优无帮助自动保留未调优基线;开放权重平均 +11.7 个百分点,API 模型 +7.5 个百分点;单次配置优于随机网格搜索,与人类专家盲选单次超参数平均相差 5% 以内,无多轮试错。</li>
+<li>数据隐患拦截:Civil Comments 有毒评论不到 0.2%,全预测「安全」准确率 99.8%;系统检出不均衡、拒绝原始准确率、改选 macro-F1,开放权重 +29.37 分、API +21.65 分。MedFact 三选一格式加同声明同划分 +19.62 分(53.0% 到 72.6%);TrialGPT 按患者划分零重叠 +8.14 分;TNER BC5CDR 数字编码转自然文本加按文档划分 +12.32 分;Cochrane 推荐提示优化而非重训 +1.14 分。</li>
+<li>广度:八个额外基准解决稀有类别三样本(MedHallu +17.39 分)、输出格式(MEDEC-MS +13.99 分)、单位标准化(MedCalc-Bench +3.03 分)、嵌套表重格式化(ChemProt +0.39 分),生物医学与临床 NLP 自动评分通过率 100%;BillSum 18,900 多项法案挑出超 32k token 异常值并保留基线。</li>
+<li>架构:多智能体层级加严格状态机工作流加隔离沙箱;处理、研究、编码智能体搭建管线,审计智能体独立验证,每项宣称指标与沙箱执行凭据核对,无法落到代码输出或数据隐患被忽略即硬否决,治自我评测偏差。</li>
+<li>压力测试:150 次运行、三类模拟画像(新手、怀疑型、困惑型专家);两层防御把失败率从 14.7% 降到 5.3%,困惑型场景沙箱回测证明词表误伤、保持 96.0% 通过率,新手失败率 24% 降到 4%,怀疑型 16% 减半到 8%。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>评测在模拟环境、用公开与内部去标识基准加模拟用户画像完成,真实可用性需要前瞻研究。</li>
+<li>实验性研究原型,不是医疗器械或临床产品,输出不能直接用于临床决策,高风险场景需独立验证与监管审查。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>方法防线前置:划分、指标、格式三类隐患用确定性关卡拦截,比事后看分数更能保证增益可信。</li>
+<li>独立审计加执行凭据:宣称指标必须落到沙箱代码输出,审计与搭建解耦,硬否决治自我评测偏差。</li>
+<li>调优无帮助保留基线:自动路由 SFT 与提示优化之外,把「不调」也作为合法出口,避免为调而调的退化。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
