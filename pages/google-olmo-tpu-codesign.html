@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Google与Ai2按TPU几何协同设计Olmo:专家减半加宽,3072芯片MFU从10.6%升到31.8% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>Google与Ai2按TPU几何协同设计Olmo:专家减半加宽,3072芯片MFU从10.6%升到31.8%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://cloud.google.com/blog/products/ai-machine-learning/co-designing-the-next-olmo-model-on-google-cloud-tpus">https://cloud.google.com/blog/products/ai-machine-learning/co-designing-the-next-olmo-model-on-google-cloud-tpus</a></div>
+<h1>No.322 Google与Ai2按TPU几何协同设计Olmo:专家减半加宽,3072芯片MFU从10.6%升到31.8%</h1>
+<ul>
+<li>原文链接：https://cloud.google.com/blog/products/ai-machine-learning/co-designing-the-next-olmo-model-on-google-cloud-tpus</li>
+<li>收藏日期：2026-12-21</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（训练）</li>
+<li>标签：并行策略（训练）、MFU、MoE 架构</li>
+<li>一句话要点：72.6B参数4.1B激活混合MoE训练前按TPU几何改架构,路由专家512激活16改256激活8且加宽一倍、共享专家加宽、KDA与全注意力4:1改7:1使32K的KV与状态内存降34.7%,配合Pallas核与XLA调优,3072张TPU v4上MFU从10.6%升到31.8%,14T token用17.8天训完,goodput 96.3%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>架构、核、分片、编译器四层协同的完整生产账:每处架构改动都给出基线、改法与收益,MFU爬坡、goodput分解、链路劣化韧性模式、模块化服务剪专家、Ironwood推理数字齐全,可复核。</p>
+<h2>核心结论</h2>
+<ul>
+<li>保留基础:LatentMoE把1536宽残差投影到768宽潜空间使分发减半,KDA与EMO涌现模块化不变,只改四处形状。</li>
+<li>路由专家512个激活16(FFN宽1536)改256个激活8(FFN宽3072),扇出减半、专家加宽,路由FLOPs相同;共享专家FFN宽1536改3072,与256/8搭配MFU加8.5个百分点。</li>
+<li>注意力头全注意力16Q/8KV维128改8Q/4KV维256,KDA 16个改8个,对齐Ironwood 256x256矩阵单元,全注意力KV总宽不变。</li>
+<li>混合比例4:1改7:1(35个KDA加5个全注意力),32K的KV与状态内存BF16降34.7%且质量无损。</li>
+<li>定制Pallas核、专家与优化器分片、XLA优化叠加,MFU从10.6%升到31.8%(相对275 BF16 TFLOP/s峰值,8K上下文,3072芯片)。</li>
+<li>3072张TPU v4单切片768主机单控制器,14T token用17.8天(422活跃小时),200B衰减分支;goodput 96.3%(406.5/422小时),连续7天以上不重启,光链路劣化时韧性模式28.6%中位MFU不停训,健康链路30.7%到30.8%。</li>
+<li>质量对计算:预训练计算比稠密Olmo 3 32B少约70%,OlmoBaseEval 69.1对61.4高7.7分(35任务5组)。</li>
+<li>模块化服务:EMO领域专长化,只留256个专家中32个承载10.8B参数,BF16权重145降到22 GB减85%,保留97% cloze MMLU。</li>
+<li>Ironwood推理:vLLM-TorchTPU 4芯片W8A16加FP8 KV达26.6K输出tok/s(1K入1K出),单芯片并发512达9241 tok/s,4芯片并发1每token中位3.8毫秒。</li>
+<li>预训练后同切片做8K到256K长上下文中训练(上下文并行)、三阶段多模态中训练、全参数SFT,强化学习在MaxText、Tunix与TPU上vLLM进行。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>MFU 31.8%是启动前调优基准,主运行健康链路30.7%到30.8%,口径不同不能混用。</li>
+<li>Ironwood推理为合成负载1K入1K出,真实长上下文与前缀缓存收益未测,相关优化仍在做。</li>
+<li>完整开放发布在2027年初,当前为非商业研究预览,权重与配方尚未全公开复核。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>训练前先按硬件矩阵单元几何定专家粒度与头维:扇出减半加宽专家,FLOPs不变而矩阵更规整。</li>
+<li>混合注意力比例是KV内存的直接旋钮,提高线性注意力占比前用消融确认质量无损点。</li>
+<li>规模化训练把故障降级为MFU打折而非停机,goodput账要分训练步、检查点评测、计划外重启三项。</li>
+<li>领域专长化专家可训练后剪枝服务,权重内存与服务成本按领域负载裁剪。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
