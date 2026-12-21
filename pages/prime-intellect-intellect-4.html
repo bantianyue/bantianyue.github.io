@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>No.315 Prime Intellect INTELLECT-4:284B MoE异步RL后训练,2万条rollout并行,失配KL低于0.007 · 中文精读</title>
+<title>No.315 INTELLECT-4:284B MoE异步RL后训练,2万条rollout并行,KL偏差低于0.007 · 中文精读</title>
 <style>
   body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
   .nav { font-size: 13px; margin-bottom: 20px; }
@@ -29,16 +29,16 @@
 </head>
 <body>
 <div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
-<h1>No.315 Prime Intellect INTELLECT-4:284B MoE异步RL后训练,2万条rollout并行,失配KL低于0.007</h1>
+<h1>No.315 INTELLECT-4:284B MoE异步RL后训练,2万条rollout并行,KL偏差低于0.007</h1>
 <div class="orig">中文精读 ｜ 原文：<a href="https://www.primeintellect.ai/papers/intellect-4.pdf">https://www.primeintellect.ai/papers/intellect-4.pdf</a></div>
-<h1>No.315 Prime Intellect INTELLECT-4:284B MoE异步RL后训练,2万条rollout并行,失配KL低于0.007</h1>
+<h1>No.315 INTELLECT-4:284B MoE异步RL后训练,2万条rollout并行,KL偏差低于0.007</h1>
 <ul>
 <li>原文链接：https://www.primeintellect.ai/papers/intellect-4.pdf</li>
 <li>收藏日期：2026-12-20</li>
 <li>星级：4⭐</li>
 <li>主题：训练核心流程</li>
 <li>标签：训练核心流程、并行策略（训练）、并行策略（推理）、MoE 架构、AI Agent</li>
-<li>一句话要点：284B 总参数、13B 激活的 MoE 由 DeepSeek-V4-Flash-Base 后训练，136B token SFT 后接约 21,400 个可验证任务的异步 RL，456 张 B200 上 1,130 步、9.5 天、2 万条 rollout 并行；双向 KV 传输复用约 99% 提示词 token，推理每 GPU 输出达 vLLM 默认 3.37 倍，精确分数居中加支持集与路由重放把陈旧度 64 步下失配 KL 钉在 0.007 以下，14 个 Agent 基准 13 个超过同基座对照模型。</li>
+<li>一句话要点：284B 总参数、13B 激活的 MoE 由 DeepSeek-V4-Flash-Base 后训练，136B token SFT 后接约 21,400 个可验证任务的异步 RL，456 张 B200 上 1,130 步、9.5 天、2 万条 rollout 并行；双向 KV 传输复用约 99% 提示词 token，推理每 GPU 输出达 vLLM 默认 3.37 倍，精确分数居中加支持集与路由重放把陈旧度 64 步下KL偏差 钉在 0.007 以下，14 个 Agent 基准 13 个超过同基座对照模型。</li>
 </ul>
 <h2>为什么值得读</h2>
 <p>开放 Agent 后训练整栈的完整样本：prime-rl 异步解耦推理、训练与编排，verifiers 环境加 microVM 沙箱跑数万并发 rollout，Data Factory 生成与校准任务，渲染器做 token 级隔离防注入，RLM harness 把持久 Python 内核、程序化工具调用、递归子 Agent 与上下文压缩协同训练进策略。权重与核心栈一并开源，可复现性本身是卖点。</p>
@@ -51,7 +51,7 @@
 <li>沙箱与 rollout：microVM 峰值并发超过 60,000 个、总服务超过 8,000 万个、每分钟创建超过 7,000 个、95% 启动恢复快照；拦截服务器在沙箱外构建轨迹，Agent 改不了自己的轨迹；rollout 检查点保存中位数 30 s。</li>
 <li>渲染器：结构、通道、字段三类特殊 token，环境块与 Agent 轮次交替，只有渲染器能发结构 token，工具输出里的字面标签变不成控制 token；只追加渲染保证每轮提示词是下一轮确切前缀。</li>
 <li>RLM harness：Agent 即进程、监督者即内核，持久 IPython 内核，模型只有 ipython 与 wait 两个原生工具，其余工具是内核里的 Python 函数；子 Agent 共享四槽位池，收件箱加睡眠唤醒加订阅替代轮询；上下文压缩无次数上限，摘要失败奖励 −1。</li>
-<li>RL 稳定性：IcePop 带 [0.2, 5.0] 加精确分数居中，截断支持集 top-p 0.99、top-k 512 上居中求和确切；GRPO 无标准差归一化，提示词均值聚合；路由重放降失配 KL 60%；超过 1,000 步失配 KL 低于 0.007，阈值 0.01。</li>
+<li>RL 稳定性：IcePop 带 [0.2, 5.0] 加精确分数居中，截断支持集 top-p 0.99、top-k 512 上居中求和确切；GRPO 无标准差归一化，提示词均值聚合；路由重放降KL偏差 60%；超过 1,000 步KL偏差 低于 0.007，阈值 0.01。</li>
 <li>长度惩罚：线性成本 c 等于输出 token 加 0.5 倍新输入 token，权重按 SFT 前沿斜率拟合，low 4.7×10⁻⁶、high 2.8×10⁻⁶、max 0.5×10⁻⁶；全解全未解组与违规不收费。</li>
 <li>结果：DeepSWE pass@1 max 38.0% 升到 56.6%、low 19.6% 升到 43.6%，结束时 low 超过起点 max 且 token 少 33%；14 基准 13 个超过 DeepSeek-V4-Flash-0731，六模型总分第一、七个单项第一，SWE-sweep 2.35 对 0.47、ProgramBench 16.5 对 6.5、APEX-Agents 64.3 对 55.3、HLE-Diamond 68.3 对 63.9；同权重 Harness Tax 中 Prime Agent 71.6% 通过率、每 episode 0.067 美元，Pi 63.0% 对 0.054 美元，Claude Code 66.7% 对 0.192 美元。</li>
 </ul>
