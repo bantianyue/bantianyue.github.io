@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.332 Hugging Face连续批处理异步化:CPU备批与GPU计算重叠,GPU利用率76%升到99.4% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.332 Hugging Face连续批处理异步化:CPU备批与GPU计算重叠,GPU利用率76%升到99.4%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://huggingface.co/blog/continuous_async">https://huggingface.co/blog/continuous_async</a></div>
+<h1>No.332 Hugging Face连续批处理异步化:CPU备批与GPU计算重叠,GPU利用率76%升到99.4%</h1>
+<ul>
+<li>原文链接：https://huggingface.co/blog/continuous_async</li>
+<li>收藏日期：2026-12-21</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化</li>
+<li>一句话要点：同步连续批处理里 CPU 备批与 GPU 计算轮流干活，实测 24.0% 时间 GPU 空转；用 H2D、计算、D2H 三条非默认 CUDA 流加事件同步、双槽位交替与接力掩码把备批藏进计算，GPU 活跃占比从 76.0% 升到 99.4%，总时间 300.6 秒降到 234.5 秒，加速 22%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>把异步批处理从零拆到 CUDA 流与事件原语：默认流为何毁掉并发、只用流不用事件为何算出错误结果、双槽位与接力怎样分别解决数据损坏与跨批 token 传递，并给出 8B 模型批 32 生成 8K token 的完整时间线对照。已在 transformers 库落地。</p>
+<h2>核心结论</h2>
+<ul>
+<li>同步批处理的核心低效是 CPU 与 GPU 轮流干活：GPU 计算时 CPU 空转，CPU 更新时 GPU 空转，每秒几百步累积成 24.0% 的空转占比；彻底消除 CPU 开销的理论上限是 300 秒降到 228 秒。</li>
+<li>CUDA 流是有序操作队列：同流串行、异流并发。默认流带同步性质，排在默认流上的操作等全部流排空、其他操作也等默认流排空，非阻塞传输也救不了 CPU 阻塞；并发必须用非默认流，入队即归还 CPU 控制权。</li>
+<li>只用流不用事件会算错：H2D、计算、D2H 三类操作近乎同时启动，计算读旧数据、D2H 传未算完的结果。record 与 wait 事件在 GPU 侧强制跨流顺序，wait 只挡流不挡 CPU。</li>
+<li>流水线分工：H2D 流传输入、计算流跑前向、D2H 流传输出，事件串起依赖；CPU 唯一阻塞点是每批末尾 d2h_done_event.synchronize() 回收输出。</li>
+<li>双槽位交替防竞态：槽位 A 计算时 CPU 在槽位 B 备下一批，输入输出张量内存与显存翻倍；FlashAttention 不需要注意力掩码这一最大输入张量，代价可接受。</li>
+<li>CUDA 图绑定内存地址，双槽位需要两张图；共享内存池让两图共用一块缓冲，前提是永不同时执行，批次先后关系恒满足，合计显存与单图几乎相同。</li>
+<li>接力解决跨批 token：下一批输入先填占位 0，计算前用接力掩码四步（选出、清零、截断、相加）把上一批新 token 加进输入，接力捕获进 CUDA 图；掩码全 -1 时退化为加零张量。</li>
+<li>实测：GPU 活跃占比 76.0% 升到 99.4%，总时间 300.6 秒降到 234.5 秒，加速 22%，与 24% 理论值的小差距来自不可避免的同步点；不改 kernel 不改模型。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>收益取决于 CPU 备批与 GPU 计算的相对时长：小模型高频步进时启动开销与同步点占比抬头，备批藏不住。</li>
+<li>双槽位使输入输出张量内存与显存翻倍，大注意力掩码场景代价更高。</li>
+<li>长生成吞吐还差请求卸载、解码专用 kernel、细粒度编译等配套，未在本文展开。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>排查推理空转先画 CPU/GPU 活动时间线：两者不重叠即同步瓶颈，先量化空转占比再决定是否异步化。</li>
+<li>任何并发改造先清默认流：操作落默认流等于全局同步，非阻塞传输也无效。</li>
+<li>跨流依赖一律事件表达，CPU 只在真正需要结果处同步一次。</li>
+<li>双缓冲加占位接力是处理「下一批依赖上一批输出」的通用模式：先备好骨架，依赖值在计算前最后一刻补齐。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
