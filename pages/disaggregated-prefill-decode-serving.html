@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.327 预填充与解码分离服务:两池配比随token配比漂移2.4倍,1.3GB KV搬运约7ms · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.327 预填充与解码分离服务:两池配比随token配比漂移2.4倍,1.3GB KV搬运约7ms</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/xjli1972/status/2134709547084456113">https://x.com/xjli1972/status/2134709547084456113</a></div>
+<h1>No.327 预填充与解码分离服务:两池配比随token配比漂移2.4倍,1.3GB KV搬运约7ms</h1>
+<ul>
+<li>原文链接：https://x.com/xjli1972/status/2134709547084456113</li>
+<li>收藏日期：2026-12-21</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、推理可观测</li>
+<li>一句话要点：预填充计算受限、解码带宽受限，分离成TP4预填充池与TP8解码池后，平衡配比随输入输出token配比在3∶2与4∶1之间漂移约2.4倍，每请求1.3GB KV逐层经4块网卡RDMA直达约6.7ms，信用准入防预填充跑赢解码卡死集群，衡量标准是同时满足TTFT与TPOT的有效吞吐。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>把PD分离的全部关键数字放在一个可复算的设定里：70B FP8、8×H100、4K/512与32K/256两种负载，配比、交接、背压、分块预填充对比都有量级估算支撑，适合作为分离部署定容与评审的基线。</p>
+<h2>核心结论</h2>
+<ul>
+<li>干扰量级：4K提示预填充573 TFLOP、8卡45% MFU约80ms；解码TPOT约13ms，其中KV读取9.1ms占71%、权重读取3.7ms占29%；同池塞入一次预填充，解码步93ms，在途128条序列TPOT尖峰7倍。</li>
+<li>每token KV为320 KiB（2×8头×128维×2字节×80层），4K提示约1.3GB，是两池交接的载荷。</li>
+<li>请求路径：路由器按前缀亲和与队列深度选预填充节点，但须先拿到解码槽位预留与KV块分配才出队；KV逐层GPU到GPU直达、绕过路由器，原始提示不到达解码侧。</li>
+<li>配比：预填充节点TP4×DP2吞吐12.5 req/s，解码节点TP8批量128吞吐19.5 req/s，4K/512平衡约3∶2；32K/256时预填充1.6 req/s、解码6.0 req/s，配比约4∶1。漂移约2.4倍，两池各按自身信号扩缩，预填充看排队对TTFT预算，解码看KV占用与批量。</li>
+<li>批量约束：4K时批量128是延迟选择（容量可装400多条），32K时约47条是容量上限（约500GB KV对权重后约570GB），TPOT约31ms已超30ms预算，长上下文应路由到独立解码集群。2ND规则漏注意力FLOPs，32K低估约30%，实际漂移更大。</li>
+<li>独立并行度：预填充低TP，解码TP8止步；TP16只把权重下限3.7ms降到1.9ms，KV项因8个KV头复制不缩小，TPOT 12.8→11.0ms仅14%收益，换KV容量减半且all-reduce出NVLink。DeepSeek-V3不对称在DP（8→80）与EP（32→320）及部署规模，注意力两边都TP4。</li>
+<li>交接三件套：跨4块400Gb/s网卡并行聚合约200GB/s，1.3GB约6.7ms（单网卡27ms）；逐层流式与计算重叠，暴露成本逼近最后一层；预注册零拷贝，预留时分配分页KV块并返回RDMA内存键。解码TP超过KV头数会复制头并引入重打包。</li>
+<li>背压：信用制准入，预填充持有解码槽位预留与具名节点块分配才能开工；解码饱和时信用停发、边缘卸载或429，避免两侧KV显存填满死锁。</li>
+<li>分块预填充对比：512 token分块使解码步13→23ms（持续1.8倍膨胀换7倍尖峰），TTFT约184ms对分离约167ms，取舍在TPOT；低QPS分块胜，预填充时间远大于传输时间、输入输出比波动大、副本足够时分离胜。</li>
+<li>取舍数字：KV OOM换出1.3GB经PCIe 5.0约21ms出加21ms回，优于160ms重预填充，稀缺资源决定选择；60%前缀命中使配比3∶2翻到约3∶5；MoE分离理由更强（两池不同EP）；投机解码提高解码算术强度、边际削弱分离论据。</li>
+<li>验证门槛：固定硬件回放生产流量，有效吞吐对分块基线提升不足约15%则不回本；交接健康指标是KV传输延迟占TTFT比例p99，低于约10%健康。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>全部数字为量级估算（45% MFU、70% MBU、2ND规则），无实测数据，真实配比需按自身流量回放校准。</li>
+<li>设定为稠密70B与同构H100，异构池、MoE与投机解码只给了方向性判断。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>定容方法：按节点粒度分别算预填充req/s与解码req/s，配比是负载属性而非部署常数，须配控制环路持续重估。</li>
+<li>交接预算：预填充TP度数同时决定计算宽度与出网宽度，KV搬运时间对预填充时长的占比是分离可行性的先行指标。</li>
+<li>失效清单：配比钉死、KV过路由器、等全层再传、无背压、解码轮询路由、不做分块基线。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
