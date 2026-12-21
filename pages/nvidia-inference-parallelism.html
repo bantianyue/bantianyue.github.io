@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.326 英伟达推理并行全解:低延迟用TP,高并发用DP加EP,中间地带叠DCP · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.326 英伟达推理并行全解:低延迟用TP,高并发用DP加EP,中间地带叠DCP</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/farazkh80/status/2134809263163797686">https://x.com/farazkh80/status/2134809263163797686</a></div>
+<h1>No.326 英伟达推理并行全解:低延迟用TP,高并发用DP加EP,中间地带叠DCP</h1>
+<ul>
+<li>原文链接：https://x.com/farazkh80/status/2134809263163797686</li>
+<li>收藏日期：2026-12-21</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、MoE 架构、推理可观测</li>
+<li>一句话要点：推理帕累托曲线三区间对应三套并行配方，低延迟批量小卡在权重读取用张量并行摊开读取，高并发批量大上下文长卡在KV缓存用注意力数据并行加MoE专家并行，中间地带批量中等用DP-TP混合或流水线并行再叠解码上下文并行沿序列切分长KV缓存。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>把TP、DP、EP、DP-TP、PP、DCP放回同一张帕累托图里讲清各自解决哪个瓶颈、付出什么通信代价，图示统一用rank行对照请求、注意力头、KV缓存与专家分布，适合作为推理并行选型的直觉基线。</p>
+<h2>核心结论</h2>
+<ul>
+<li>低延迟：批量小、KV缓存紧凑，瓶颈是权重读取带宽；张量并行每层拆到所有rank，注意力头分片、MoE专家切片，GQA与线性注意力KV按头拆，MLA共享KV每rank完整副本；每块一次all-reduce，批量小时消息小、延迟近似恒定。</li>
+<li>高并发注意力：批量大、上下文长，瓶颈是KV缓存容量与流式读取；张量并行逻辑上只有一份KV容量且all-reduce载荷随批量涨，改数据并行后每卡持全部注意力头、服务自己的请求，KV随请求拆分且注意力免跨rank通信；重复读完整注意力权重在计算受限时可接受。</li>
+<li>高并发MoE：512位专家16卡用张量并行会让每卡驻留全部专家各1/16，细碎抓取与小GEMM饿死张量核心；专家并行按整位专家拆，抓取与矩阵乘更大更连续，前提是每位专家token足够多。</li>
+<li>专家并行同步：注意力数据并行与专家位置错位，token经分发all-to-all到专家所在卡、本地完整计算、合并all-to-all回归属卡加权求和。</li>
+<li>中间地带：批量中等、上下文长，权重读取与KV容量同时吃紧，TP与DP两个极端都不行；MoE保持专家并行，注意力用DP-TP小组混合，组内张量并行all-reduce、组间数据并行拆请求与KV，组越大偏低延迟、组越小偏高并发。</li>
+<li>流水线并行：TP组放大后每层all-reduce通信占主导，改按层拆分、阶段间只传隐藏状态，all-reduce留在小组内；代价是每token多一份延迟，适合延迟预算宽松的中间地带。</li>
+<li>上下文并行：预填充长提示切块并发，解码DCP沿序列维度分片每个请求的KV缓存，每rank算自己那片的部分注意力再all-to-all聚合，数学上与完整注意力严格一致；每卡只存读自己那份KV，代价是每层额外通信，长上下文在中间地带与高并发都适用。</li>
+<li>组合：中间地带常见注意力TP-DP混合加MoE专家并行再叠DCP，配方靠实测迭代定。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>定性直觉讲解，无实测数字、模型规模与硬件拓扑，组大小、阶段数、分片数的取舍需自行基准测试。</li>
+<li>未覆盖预填充与解码分离、投机解码、量化与调度层面的并行取舍。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>先定位瓶颈再选并行：权重读取受限拆权重，KV容量受限拆缓存与请求，两者都吃紧用小组混合加DCP。</li>
+<li>通信形态对照表：TP每层all-reduce，EP分发合并两次all-to-all，DCP部分结果all-to-all聚合，PP只传隐藏状态。</li>
+<li>粒度判据：专家切太碎饿死张量核心，批量太小时数据并行重复读权重不划算。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
