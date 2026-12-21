@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DeepSeek 3FS存100PiB KV缓存:300节点SSD加10+2纠删码,命中率97.6%中位读14.7ms · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>DeepSeek 3FS存100PiB KV缓存:300节点SSD加10+2纠删码,命中率97.6%中位读14.7ms</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://raw.githubusercontent.com/deepseek-ai/3FS/vnext/docs/3fs_paper.pdf">https://raw.githubusercontent.com/deepseek-ai/3FS/vnext/docs/3fs_paper.pdf</a></div>
+<h1>No.325 DeepSeek 3FS存100PiB KV缓存:300节点SSD加10+2纠删码,命中率97.6%中位读14.7ms</h1>
+<ul>
+<li>原文链接：https://raw.githubusercontent.com/deepseek-ai/3FS/vnext/docs/3fs_paper.pdf</li>
+<li>收藏日期：2026-12-21</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、数据管线</li>
+<li>一句话要点：专用300节点实例存约100 PiB KV缓存,KV块直存chunk以链ID加128位前缀哈希索引,V4用10+2纠删码磁盘利用率超95%;读平均6.3 TiB/s峰值10.8 TiB/s,中位14.7毫秒,一周V4-Pro命中率97.6%,TTL下限API 2.7天聊天7.7天。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>高带宽、一致性、兼容性三者同要的生产文件系统完整账:数据解耦FUSE、负载感知元数据、BIBD放置、复制转纠删码,加100 PiB KV缓存真实命中率与带宽。</p>
+<h2>核心结论</h2>
+<ul>
+<li>规模:总存约1 EiB,每天服务超100万亿token;检查点约10 TiB每5到20分钟,KV命中率95%升99%成本降约57%。</li>
+<li>客户端:FUSE保POSIX兼容,批量随机I/O走共享内存零拷贝绕开数据路径(FUSE峰值约400K IOPS、4 KiB读约1.6 GiB/s),崩溃回收借描述符释放信号。</li>
+<li>元数据:FoundationDB保一致,只读打开不持久化描述符达970K ops/s,大小与mtime批量上报、精确值查chunk服务器重构,汇合哈希分区更新。</li>
+<li>放置:BIBD链表示每节点与每对节点出现均衡,静态放置客户端本地算位置,单节点故障后流量均匀再分配;纠删码同样适用。</li>
+<li>复制与纠删码:CRAQ任意副本读,完整冷chunk尽力转EC(8+2示例),部分更新回复制;KV用10+2(V4)与4+2(V4.1-Flash),尽力恢复不抢前台。</li>
+<li>性能:单客户端异步约23 GiB/s近200 Gbps网卡上限;集群读峰值4.67 TiB/s,写每20分钟突发约3 TiB/s对应检查点;25 TiB恢复约108分钟客户端基本不受影响。</li>
+<li>KV实例:300节点100 PiB,块440 KiB(V4-Flash CSA/HCA)到5.64 MiB(SWA),RocksDB链ID加128位前缀哈希索引,LRU淘汰不强制TTL。</li>
+<li>KV结果:读平均6.3 TiB/s峰值10.8 TiB/s,写平均530 GiB/s峰值858 GiB/s,中位14.7毫秒;一周命中率V4-Flash约95.0%、V4-Pro 97.6%,TTL下限2.7天与7.7天。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>数字为生产内部测量,无第三方复现;系统为现代SSD、RDMA、FoundationDB环境而建,非开箱即用。</li>
+<li>中位14.7毫秒取缓存延迟适合长上下文高命中收益,短请求未必划算。</li>
+<li>元数据全局FoundationDB,按用户子树分区优化仍是后续工作。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>兼容层与数据路径解耦,生命周期信号复用做资源回收。</li>
+<li>静态放置用组合设计保故障后均衡,免数据路径查放置。</li>
+<li>写一次读多次数据用复制写、冷后转纠删码,兼顾写速度与空间。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
