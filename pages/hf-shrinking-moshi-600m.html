@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.333 600M全双工语音模型:文本骨干替代700万小时音频预训练,糊音住在细码本里 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.333 600M全双工语音模型:文本骨干替代700万小时音频预训练,糊音住在细码本里</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://huggingface.co/blog/edwixx/shrinking-full-duplex-speech-training-a-600m-moshi">https://huggingface.co/blog/edwixx/shrinking-full-duplex-speech-training-a-600m-moshi</a></div>
+<h1>No.333 600M全双工语音模型:文本骨干替代700万小时音频预训练,糊音住在细码本里</h1>
+<ul>
+<li>原文链接：https://huggingface.co/blog/edwixx/shrinking-full-duplex-speech-training-a-600m-moshi</li>
+<li>收藏日期：2026-12-21</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程、MoE 架构</li>
+<li>一句话要点：把 Moshi 式全双工语音的时间 Transformer 换成 Qwen3-0.6B-Base 文本骨干、深度 Transformer 从零训练，约 617M 工作参数；文本通道几乎立刻收敛而音频损失平在 1.72，逐码本交叉熵定位糊音在细码本（cb0 为 0.29、cb7 为 3.21），根因是继承了为 7B 与 700 万小时预训练调的目标与权重。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>一次完整的缩小实验记录：合成数据管线、教师时序蒸馏、四次训练运行与失败诊断全部带数字。最有价值的是诊断方法论，几美元的检查（解码往返、单对话过拟合、冻结骨干逐码本记录）把「音频听起来差」变成可行动的容量分配结论。</p>
+<h2>核心结论</h2>
+<ul>
+<li>架构继承 Moshi：12.5 Hz、每帧十七个 token，Mimi 编解码器冻结，码本 0 语义、码本 1 到 7 逐级更细的声学残差；内心独白让文本领先音频，RQ-Transformer 分解避免昂贵模型看十七倍长序列。</li>
+<li>核心赌注成立一半：Qwen3-0.6B-Base 骨干加内心独白，验证文本损失触底 1.68，自由运行对话连贯符合角色，预训练文本模型几乎免费给出对话能力。</li>
+<li>数据靠筛选与时序蒸馏：5,496 条合成对话去重 4,569 条，质检（重识别词错误率、说话人相似度、伪影检测）保留 3,191 条；PersonaPlex 7B 在线 rollout 423 条蒸馏轮次时序，过采样 2 倍；共 3,614 个 token 网格、约 100 小时。</li>
+<li>声学权重不是瓶颈：0.02 提到 0.15，音频损失同一步走平、形状相同。</li>
+<li>两个结构性错误：照搬目标让八条流学预测用户声音（推理时纯输入），小模型上饿死要交付的声音；跳过单说话人对齐阶段，模型没先学会朗读就学对话。</li>
+<li>糊音量化在细码本：冻结骨干救援运行中逐码本交叉熵 cb0 0.29、cb1 1.25、cb4 2.04、cb7 3.21，损失随 RVQ 深度单调上升，细残差最接近噪声、最难预测，也最被预算决策降优先级。</li>
+<li>暴露偏差签名：文本强制生成比教师强制更清楚，声学解码器以未稳定的自生成文本与语义流为条件。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>项目因资金暂停，音频未达到可懂交付，结论是诊断而非成品配方。</li>
+<li>只做英语、单固定音色，词表未裁剪，流式推理与 Full-Duplex-Bench 评估未做。</li>
+<li>对齐数据约 600 小时仍不足以喂饱细码本，语义优先课程与计划采样只是下一步设想。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>缩小大模型配方前逐项审查继承的目标与权重：它们编码了规模与预训练假设，层图迁移不等于假设迁移。</li>
+<li>聚合损失会掩盖分配问题：多流、多码本目标必须逐流记录损失再下结论。</li>
+<li>便宜诊断先行：解码往返、延迟求逆、单样本过拟合能在训练前分开 bug 与容量问题。</li>
+<li>教师在线 rollout 蒸馏行为时序，是合成拼接数据补微时序监督的通用手段。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
