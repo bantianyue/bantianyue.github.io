@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.330 PyTorch异步传输与CPU卸载:锁页直传,双流重叠与分配器滞留陷阱 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.330 PyTorch异步传输与CPU卸载:锁页直传,双流重叠与分配器滞留陷阱</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://syscrafts.dev/post/pytorch-async-transfer-cpu-offload-pipeline">https://syscrafts.dev/post/pytorch-async-transfer-cpu-offload-pipeline</a></div>
+<h1>No.330 PyTorch异步传输与CPU卸载:锁页直传,双流重叠与分配器滞留陷阱</h1>
+<ul>
+<li>原文链接：https://syscrafts.dev/post/pytorch-async-transfer-cpu-offload-pipeline</li>
+<li>收藏日期：2026-12-21</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程、Kernel 优化</li>
+<li>一句话要点：锁页内存绕过驱动中转缓冲区实现 DMA 直传，Event 栅栏守住源与目标缓冲区复用窗口，saved_tensors_hooks 双流卸载把激活搬运藏进邻层计算，PyTorch 2.8 的 CPU-side Stashing 把多流滞留显存压回窗口层数。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>把异步传输三类反直觉现象（加了 non_blocking 仍阻塞、锁页卸载后 Loss 静默抖动、独立流卸载显存暴涨）一路拆到虚拟内存、DMA、数据冒险与缓存分配器回收策略，并给出带宽不等式与两份可直接套用的模板代码，训练、RL 共卡与推理卸载共用同一套判据。</p>
+<h2>核心结论</h2>
+<ul>
+<li>可分页内存物理页不固定，DMA 无法直读，驱动必须先由 CPU 同步拷入锁页中转缓冲区，non_blocking=True 也救不了主机阻塞；锁页内存物理页锁定，DMA 直传、主机立即返回。锁页分配有主机 OOM 风险，不宜无界预分配。</li>
+<li>H2D/D2H 异步矩阵只有锁页加 non_blocking 且走非默认流才能与计算重叠；D2H 到可分页内存退化为完全同步。</li>
+<li>两类数据冒险：H2D 写冒险（WAR）是 CPU 在 DMA 读完源缓冲区前原地改写，D2H 读冒险（RAW）是 CPU 在 DMA 写完目标缓冲区前读取；复用前必须等对应 Event 同步。</li>
+<li>多流分配器陷阱：不调 record_stream() 会覆写在途数据，调用又让块延迟回收、allocated 与 active 差值放大、显存暴涨；PyTorch 2.8 的 CPU-side Stashing 在 CPU 侧持有引用、同步点显式释放，把滞留压回窗口层数 W。</li>
+<li>原生 save_on_cpu 不足以支撑大模型训练；生产框架用 saved_tensors_hooks 分层卸载、独立 D2H/H2D 流、Event 栅栏与提前 k 层预取。</li>
+<li>带宽边界：单层搬运耗时 B_act/BW_PCIe 不超过邻层计算耗时才能零开销隐藏；PCIe Gen4 x16 锁页 DMA 实测单向 24–26 GB/s，Gen5 x16 约 50–56 GB/s；512 MB 激活在 25 GB/s 链路上搬运约 20.5 ms，前向仅 12 ms 时每层露出 8.5 ms 气泡。反向计算约为前向 2 倍，前向 D2H 先撞上限。</li>
+<li>昇腾 MindSpeed --swap-attention 用 SwapTensor 四态生命周期加单层选择性重计算协同，另有 swap-optimizer 与 CPU 绑核等配套特性。</li>
+<li>全景：预训练优化器与激活卸载、RL 共卡阶段间权重与状态卸载（休眠切换）、推理分级 KV Cache 卸载共用同一套传输与同步原语，瓶颈都在 PCIe 带宽与主机内存峰值。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>带宽与耗时数字为工程量级估算，实际值随节点拓扑、NUMA 与多卡共享 Root Complex 折损，落地前需在目标机器实测。</li>
+<li>昇腾 Swap 与各框架实现细节随版本演进，套用模板代码前需对照当前版本源码。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>排查异步传输先看 Chrome Trace：Memcpy 是否标注 Pinned、是否落在非默认流、主机侧是否仍有同步拷贝段。</li>
+<li>卸载设计先算账：单层激活字节数除以实测有效带宽，与单层前向耗时比，超界就分层卸载加选择性重计算分流，不要全量卸载。</li>
+<li>缓冲区复用一律 Event 栅栏守窗口；多流场景优先 CPU-side Stashing 思路，避免 record_stream() 滞留放大。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
