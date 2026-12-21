@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.334 LLVM编译器掌管时间:Groq LPU无缓存无仲裁,每条指令周期编译时定死 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.334 LLVM编译器掌管时间:Groq LPU无缓存无仲裁,每条指令周期编译时定死</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://llvm.org/devmtg/2026-10/slides/technical_talk/Taei-When-the-Compiler-Owns-Time.pdf">https://llvm.org/devmtg/2026-10/slides/technical_talk/Taei-When-the-Compiler-Owns-Time.pdf</a></div>
+<h1>No.334 LLVM编译器掌管时间:Groq LPU无缓存无仲裁,每条指令周期编译时定死</h1>
+<ul>
+<li>原文链接：https://llvm.org/devmtg/2026-10/slides/technical_talk/Taei-When-the-Compiler-Owns-Time.pdf</li>
+<li>收藏日期：2026-12-21</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、并行策略（推理）</li>
+<li>一句话要点：Groq 3 LPU 移除缓存、仲裁器、互锁、动态单元选择与运行时网络仲裁，每条指令周期静态已知，编译器为每个单元队列发出含 NOP 的精确计划，并接手数据放置、操作数到达、指令投递与跨芯片收发；片上 SRAM 每芯片 150 TB/s，公开端点每用户每秒 3,431 个 token（Gemma 4 31B、100K 上下文），为下一个公开端点的 3.9 倍。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>确定性空间硬件把通常由硬件运行时决定的事情全部前移到编译期，是理解编译器与硬件分工极端形态的完整样本：从 320 字节向量、锁步队列的架构，到调度组记分牌，再到 MLIR 五级下降（GTen、Intra、GStruct、lattice、lpu_buffer），每级只多承诺一点，周期留到最后。</p>
+<h2>核心结论</h2>
+<ul>
+<li>时间归属翻转：非确定性硬件上缓存未命中、仲裁、互锁让指令时刻运行时才定，性能靠观测；LPU 上编译器发逐队列精确计划，load 第 105 周期、add 第 112 周期、store 第 121 周期，性能与功耗编译时已知，硅片出来前已精确。</li>
+<li>架构：MXM 矩阵乘累加、SXM 洗牌置换、MEM 片上 SRAM、VXM 向量数学，东西双向数据流每周期一跳，全部操作以 320 字节向量为单位，每单元一条指令队列锁步发射；FP32 拆四个字节平面，各平面独立切片与数据流，同周期到达 VXM。</li>
+<li>编译器四件义务：数据放置定切片、bank、行，每 bank 每周期至多一次访问，间接 load 的运行时行号关在寻址契约内；操作数到达即被消费，周期排错消费错误数据、硬件不靠停顿修复；指令页在队列有空位后、跑干前落地；跨芯片收发按固定链路延迟 L 与计数器偏移 δ 一起排，接收周期等于发送加 L 减 δ，无逐次握手。</li>
+<li>调度组与记分牌：读、发送、接收、写相对周期固定，发送周期定其余三步；记分牌追踪每资源每周期占用与每芯片每周期功耗，冲突整组平移、间隔不变，宁可晚到不放慢时钟。</li>
+<li>编译五级下降：GTen 张量程序、多芯片 GTen 加 Intra、GStruct 加 lattice、缓冲化、逐队列带时序程序。张量向量化由全局成本模型选 320 通道轴；图优化抵消转置、折叠 reshape；分片可选行切加拼接或列切加 all-reduce；MXM K 维打包填满空通道，权重安装 4 次降到 2 次；KV 缓冲 512 个短缓冲折叠成 32 个长缓冲，读槽位 32 路并行。</li>
+<li>lattice 组由迭代域、仿射关系、主体组成，关系两侧仿射映射表达广播、隔取与转置；组间链式连接让值留在数据流不进 SRAM，融合共享主体加 SRAM 交接实现重叠。</li>
+<li>打破时空循环：执行顺序、存活缓冲、SRAM 放置、时序互咬，先在 67 个张量操作而非 7,826 条向量指令上定顺序与缓冲计划，任意时刻至多两个值存活；内存分配给确切切片、bank、行，释放位置被后续缓冲复用；lattice 组拆成带时序指令包，包内 add 到 relu 恒 6 周期，两组重叠，指令从 SRAM 流入队列。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>幻灯片为会议分享，端点数字引自 Artificial Analysis 经 NVIDIA 的公开数据，无完整基准方法与对照细节。</li>
+<li>确定性路线要求全部延迟静态已知，数据相关控制流与动态形状的适用边界未展开。</li>
+<li>编译时间、调度求解规模与失败回退策略未给出数字。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>把运行时仲裁换成编译期记分牌：资源乘周期的占用表加整组平移，是静态调度处理冲突与功耗预算的通用骨架。</li>
+<li>先在粗粒度定顺序与存活区间、再下降到细粒度指令，是打破顺序、放置、时序循环依赖的通用次序。</li>
+<li>缓冲形状即并行度：短缓冲折叠成长缓冲把串行读变成多路并行读，适用于一切 bank 化 SRAM 上的 gather。</li>
+<li>MLIR 方言逐级承诺：大决定在张量层、周期最后定，是复杂硬件编译器分层决策的组织方式。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
