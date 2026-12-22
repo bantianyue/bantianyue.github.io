@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.337 PyTorch TorchTitan激活卸载:64卡816B在32K token/GPU下全重算也爆显存,卸载层输入才装得下 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.337 PyTorch TorchTitan激活卸载:64卡816B在32K token/GPU下全重算也爆显存,卸载层输入才装得下</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://docs.pytorch.org/devlogs/distributed/2026-12-17-activation-offloading-in-torchtitan/">https://docs.pytorch.org/devlogs/distributed/2026-12-17-activation-offloading-in-torchtitan/</a></div>
+<h1>No.337 PyTorch TorchTitan激活卸载:64卡816B在32K token/GPU下全重算也爆显存,卸载层输入才装得下</h1>
+<ul>
+<li>原文链接：https://docs.pytorch.org/devlogs/distributed/2026-12-17-activation-offloading-in-torchtitan/</li>
+<li>收藏日期：2026-12-22</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（训练）</li>
+<li>标签：并行策略（训练）、训练核心流程</li>
+<li>一句话要点：TorchTitan 把激活卸载并入 remat 策略，逐个区域选择保存、重算或卸载到锁页 CPU 内存，释放点与搬回触发让拷贝藏在相邻块计算背后；64 卡 Muse Spark 816B 在每卡 32K token 时只有 remat 加卸载装得下，16K 时比纯 remat 快 3.9% 至 6.7% 且显存少 10.5% 至 15.7%。</li>
+</ul>
+<h2>Activation Offloading in TorchTitan</h2>
+<p>TorchTitan 中的激活卸载</p>
+<p>TL;DR – TorchTitan can now offload the activations that torch_remat stashes for backward to pinned CPU memory, and bring them back just before backward needs them. Offloading is part of the remat policy: for every region remat keeps, you choose GPU or CPU. On TorchTitan’s 64-GPU Muse Spark 816B benchmark recipe with 32K tokens per GPU, remat + offload is the only policy that fits . Every remat-only policy runs out of memory, even full remat. At 16K tokens per GPU, where remat-only policies do fit, they are 3.9–6.7% slower on GB300 and 4.5–5.9% slower on Vera Rubin , and remat + offload uses 10.5–15.7% less GPU memory . Offloading is also one of the optimizations behind the 4× speedup of this workload on Vera Rubin NVL72 reported in this PyTorch blog post . Getting there was mostly about timing: when to free, when to reload, and whose copy goes first.</p>
+<p>要点：TorchTitan 现在可以把 torch_remat 为反向保留的激活卸载到锁页 CPU 内存，并在反向需要之前把它们搬回来。卸载是 remat 策略的一部分：remat 保留的每个区域，都可以选择放在 GPU 还是 CPU。TorchTitan 的 64 卡 Muse Spark 816B 基准配方在每卡 32K token 时，remat 加卸载是唯一装得下的策略，只做 remat 的策略全部爆显存，连全量 remat 也不例外。每卡 16K token 时，只做 remat 的策略装得下了，但在 GB300 上慢 3.9% 至 6.7%，在 Vera Rubin 上慢 4.5% 至 5.9%，remat 加卸载的 GPU 显存还少用 10.5% 至 15.7%。卸载也是同一负载在 Vera Rubin NVL72 上取得 4 倍加速的优化之一。实现的关键基本都在时机上：什么时候释放，什么时候搬回，谁的拷贝先走。</p>
+<p>The torch_remat post ended with a teaser: we were also exploring activation offloading. This is that post.</p>
+<p>torch_remat 一文结尾留了个预告：当时也在探索激活卸载。这一篇讲的就是它。</p>
+<p>Activation checkpointing trades compute for memory. Drop a tensor during forward, then recompute it when backward needs it. Offloading makes a different trade. Keep the tensor, but park it in CPU memory while it sits idle between forward and backward. You pay with bandwidth on the CPU–GPU link instead of FLOPs. If the copies overlap with compute, the memory is almost free.</p>
+<p>激活检查点用计算换显存：前向丢掉一个张量，反向需要时再重算。卸载走的是另一条路：张量留着，但在前向与反向之间闲置时停放在 CPU 内存里。代价从 FLOPs 换成 CPU 与 GPU 链路的带宽。拷贝只要能与计算重叠，省下的显存几乎不花代价。</p>
+<p>Why did we need it? Until now, remat was the only way to trade time for activation memory in TorchTitan’s default (eager) trainer. If a model did not fit, the answer was to recompute more. Sometimes that is not enough. TorchTitan’s 64-GPU Muse Spark 816B benchmark recipe, at 32K tokens per GPU, runs out of memory even with full remat, because full remat still has to stash every layer’s input. Offloading parks those layer inputs in host memory, and the model fits in HBM.</p>
+<p>为什么需要卸载？在此之前，TorchTitan 默认的 eager 训练器里，remat 是唯一能用时间换激活显存的手段。模型装不下，答案就是多重算。有时这还不够：64 卡 Muse Spark 816B 基准配方在每卡 32K token 时，连全量 remat 都爆显存，因为全量 remat 仍然必须保留每一层的输入。把这些层输入停放到主机内存，模型就装进了 HBM。</p>
+<p>The post is organized as follows:</p>
+<p>全文结构如下：</p>
+<ul>
+<li>
+<p>Background - Save, Recompute, or Offload?</p>
+</li>
+<li>
+<p>背景：保存、重算还是卸载？</p>
+</li>
+<li>
+<p>Offloading Is Part of the Remat Policy</p>
+</li>
+<li>
+<p>卸载是 remat 策略的一部分</p>
+</li>
+<li>
+<p>The Free Point and the Reload Trigger</p>
+</li>
+<li>
+<p>释放点与搬回触发</p>
+</li>
+<li>
+<p>The Last Block</p>
+</li>
+<li>
+<p>最后一个块</p>
+</li>
+<li>
+<p>Playing Nicely with FSDP2</p>
+</li>
+<li>
+<p>与 FSDP2 共处</p>
+</li>
+<li>
+<p>Bandwidth, NUMA and Pinned Memory</p>
+</li>
+<li>
+<p>带宽、NUMA 与锁页内存</p>
+</li>
+<li>
+<p>CUDA Graphs</p>
+</li>
+<li>
+<p>CUDA 图</p>
+</li>
+<li>
+<p>Results</p>
+</li>
+<li>
+<p>实测结果</p>
+</li>
+<li>
+<p>Storing Activations in FP8</p>
+</li>
+<li>
+<p>用 FP8 存储激活</p>
+</li>
+<li>
+<p>Closing Thoughts</p>
+</li>
+<li>
+<p>结语</p>
+</li>
+</ul>
+<h2>Background - Save, Recompute, or Offload?</h2>
+<p>背景：保存、重算还是卸载？</p>
+<p>First, a quick recap. The remat post introduced the word stash for a tensor that autograd keeps alive for backward. Every stashed tensor has three possible homes:</p>
+<p>先快速回顾：torch_remat 用 stash（保留）一词指 autograd 为反向留住的张量。每个被保留的张量有三个去处：</p>
+<ul>
+<li>
+<p>Keep it on the GPU. This costs HBM.</p>
+</li>
+<li>
+<p>留在 GPU 上，代价是 HBM。</p>
+</li>
+<li>
+<p>Recompute it. This costs FLOPs during backward. This is what remat does.</p>
+</li>
+<li>
+<p>重算，代价是反向时的 FLOPs，这正是 remat 做的事。</p>
+</li>
+<li>
+<p>Offload it. Copy it to CPU memory after forward produces it, and copy it back before backward reads it. This costs bandwidth on the CPU–GPU link, plus CPU memory.</p>
+</li>
+<li>
+<p>卸载：前向产生后拷贝到 CPU 内存，反向读取前再拷回来，代价是 CPU 与 GPU 链路的带宽，外加 CPU 内存。</p>
+</li>
+</ul>
+<p>The three compose. Remat decides what to recompute, and offloading decides where the rest lives.</p>
+<p>三者可以组合：remat 决定重算什么，卸载决定其余部分住在哪里。</p>
+<p>The figure below reuses the four-layer example from the remat post. The top chart is the baseline, with no recomputation and no offloading: each block’s stash stays on the GPU until its backward, so GPU memory grows through the forward pass and peaks where forward turns into backward. In the bottom chart, each block’s stash is copied to the CPU as the block produces it, and dropped from the GPU once the next block’s forward finishes. In backward, it is copied back one block before it is needed. At any moment, at most two blocks’ offloaded tensors are on the GPU, however deep the model is.</p>
+<p>下图沿用 remat 一文的四层模型例子。上图是基线，既不重算也不卸载：每个块保留的张量都留在 GPU 上直到该块的反向，GPU 显存随前向推进不断增长，在前向转入反向处达到峰值。下图中，每个块保留的张量在产生时就拷贝到 CPU，下一个块的前向结束后从 GPU 上丢弃；反向时提前一个块拷回来。任意时刻，GPU 上至多有两个块的卸载张量，模型多深都一样。</p>
+<p><em>[Figure: Memory timeline without and with offloading]</em></p>
+<p>Figure 1. GPU and pinned CPU memory over one step for a four-layer model. With offloading, a block’s stash lives on the CPU between its forward and its backward, so GPU memory stays at about two blocks’ worth. The last block, L4, stays on the GPU (see The Last Block).</p>
+<p>图 1。四层模型一个步内的 GPU 与锁页 CPU 内存。采用卸载后，一个块保留的张量在前向与反向之间住在 CPU 上，GPU 显存保持在约两个块的量。最后一个块 L4 留在 GPU 上（见「最后一个块」）。</p>
+<p>The catch is that copies are only free when they hide behind compute. A copy that is still running when the GPU needs its memory back, or when backward needs the tensor, stalls training. Most of this post is about where to start each copy and where to wait for it.</p>
+<p>前提是拷贝只有藏在计算背后才免费。GPU 需要收回显存时、或反向需要张量时，拷贝还在跑，就会拖住训练。关键在于每份拷贝在哪里启动、又在哪里等待。</p>
+<h2>Offloading Is Part of the Remat Policy</h2>
+<p>卸载是 remat 策略的一部分</p>
+<p>The offloader works through saved-tensor hooks : pack runs when autograd stashes a tensor for backward, and unpack runs when backward reads it. Instead of PyTorch’s generic hooks, it uses torch_remat.saved_tensors_hooks . These tell the offloader, for each tensor, why remat keeps it and which region keeps it. There are three reasons:</p>
+<p>卸载器通过保存张量钩子（saved-tensor hooks）工作：autograd 为反向保留张量时运行 pack，反向读取时运行 unpack。卸载器用的不是 PyTorch 的通用钩子，而是 torch_remat.saved_tensors_hooks。这套钩子会告诉卸载器，每个张量为什么被 remat 保留、又由哪个区域保留。原因有三类：</p>
+<ul>
+<li>
+<p>The block input ( CHECKPOINT_INPUT ). This is where the backward replay starts.</p>
+</li>
+<li>
+<p>块输入（CHECKPOINT_INPUT），反向重放从这里开始。</p>
+</li>
+<li>
+<p>A save region’s output ( SAVE_OUTPUT ). The replay reuses it instead of rerunning the region.</p>
+</li>
+<li>
+<p>保存区域的输出（SAVE_OUTPUT），重放直接复用，不再重跑该区域。</p>
+</li>
+<li>
+<p>Tensors a save region’s ops keep for their own gradient ( BACKWARD ).</p>
+</li>
+<li>
+<p>保存区域的算子为自身梯度保留的张量（BACKWARD）。</p>
+</li>
+</ul>
+<p>Anything remat recomputes is never packed, so there is nothing to offload there. That gives a natural way to configure offloading: as part of the remat policy itself.</p>
+<p>remat 重算的东西永远不会被 pack，自然也没有可卸载的。于是卸载的配置方式顺理成章：作为 remat 策略本身的一部分。</p>
+<pre><code class="language-python">config.activation_remat = DefaultActivationRematConfig(
+    offload_block_input=True,         # each block's input goes to CPU
+    offload_regions=[&quot;attention.*&quot;],  # and everything the attention regions retain
+)
+</code></pre>
+<p><em>[Figure: What remat keeps for one block, and which of it goes to CPU under the policy above]</em></p>
+<p>Figure 2. For a dense model, DefaultActivationRematConfig saves every region, so only the code outside regions (the norms and SwiGLU) is recomputed. With offload_block_input=True and offload_regions=["attention.*"] , the block input and everything the attention regions keep go to CPU, while the feed-forward regions stay on the GPU.</p>
+<p>图 2。稠密模型下 DefaultActivationRematConfig 保存每个区域，只有区域之外的代码（归一化与 SwiGLU）被重算。设置 offload_block_input=True 与 offload_regions=["attention.*"] 后，块输入和注意力区域保留的全部内容去 CPU，前馈区域留在 GPU 上。</p>
+<p>offload_regions takes glob patterns over save-region names, and ["*"] selects everything the save regions retain. Both fields can also be set per block through block_overrides , which we will use below.</p>
+<p>offload_regions 接受针对保存区域名的 glob 模式，["*"] 选中保存区域保留的一切。两个字段都可以通过 block_overrides 按块设置，下文会用到。</p>
+<p>So the remat policy is now the one place that decides, region by region, whether a tensor is recomputed, kept on the GPU, or sent to the CPU. If you want offloading instead of recomputing, set save_regions=["*"] and offload what you like. Then only the cheap code outside any region is recomputed. Offloading uses the same granularity as remat: one transformer block per offload group .</p>
+<p>这样一来，remat 策略成为唯一决策点，逐个区域决定张量是重算、留在 GPU，还是送到 CPU。想用卸载代替重算，就设置 save_regions=["*"]，再按需卸载，此时只有区域之外便宜的代码被重算。卸载的粒度与 remat 相同：一个 Transformer 块对应一个卸载组。</p>
+<p>A few things are never offloaded, whatever the config says:</p>
+<p>有几类东西无论配置如何都永不卸载：</p>
+<ul>
+<li>
+<p>Parameters , including the inner tensors of subclass parameters such as FSDP2’s unsharded MXFP8 weights. The module holds them anyway, so copying them frees nothing, and under FSDP2 the copy would race with resharding.</p>
+</li>
+<li>
+<p>参数，包括子类参数的内部张量，例如 FSDP2 未分片的 MXFP8 权重。模块本来就持有它们，拷贝释放不了任何显存，在 FSDP2 下拷贝还会与重新分片竞态。</p>
+</li>
+<li>
+<p>Storages shared with the model part’s input. The caller, for example a pipeline stage, holds them.</p>
+</li>
+<li>
+<p>与模型部分输入共享的存储，调用方（例如流水线阶段）持有它们。</p>
+</li>
+<li>
+<p>Storages under 1 MiB , such as routing metadata and loss scalars. Moving them saves nothing measurable.</p>
+</li>
+<li>
+<p>小于 1 MiB 的存储，例如路由元数据和损失标量，搬运省不下可测量的显存。</p>
+</li>
+</ul>
+<p>Two smaller details keep this correct. First, offloading works per storage, not per tensor. If several saves are views of one storage (for example q, k and v as slices of a fused QKV output), the storage is copied once, and each save is rebuilt as a view of the reloaded copy. Second, autograd normally checks that a stashed tensor was not modified in place between forward and backward, but it skips that check when saved-tensor hooks pack the tensor. So the offloader records each tensor’s version at pack and repeats autograd’s check at unpack .</p>
+<p>还有两个细节保证正确性。其一，卸载按存储而不是按张量工作：多个保存项若是同一存储的视图（例如 q、k、v 是融合 QKV 输出的切片），存储只拷贝一次，每个保存项在搬回的副本上重建为视图。其二，autograd 通常会检查保留的张量在前向与反向之间没有被原地修改，但保存张量钩子 pack 该张量时会跳过这项检查。因此卸载器在 pack 时记录每个张量的版本号，在 unpack 时重复 autograd 的检查。</p>
+<h2>The Free Point and the Reload Trigger</h2>
+<p>释放点与搬回触发</p>
+<p>Queuing a copy saves no memory. Dropping the GPU copy does, and that is only safe once the copy has finished. In backward, the tensor must be back before anything reads it. So everything turns on two moments:</p>
+<p>把拷贝排进队列省不下显存，丢弃 GPU 副本才省，而丢弃只有在拷贝完成后才安全。反向时，张量必须在任何读取之前回到 GPU。于是全部关键落在两个时刻上：</p>
+<ul>
+<li>
+<p>The free point , where the compute stream waits for a group’s GPU-to-CPU copies and then drops the GPU copies. A later free point gives the copies more time, but holds the memory longer.</p>
+</li>
+<li>
+<p>释放点（free point）：计算流等待一组的 GPU 到 CPU 拷贝完成，然后丢弃 GPU 副本。释放点越晚，拷贝的时间越充裕，但显存占用越久。</p>
+</li>
+<li>
+<p>The reload trigger , which starts a group’s CPU-to-GPU copies ahead of use. An earlier trigger gives the copies more time, but brings the memory back sooner.</p>
+</li>
+<li>
+<p>搬回触发（reload trigger）：提前启动一组的 CPU 到 GPU 拷贝。触发越早，拷贝的时间越充裕，但显存回来得越早。</p>
+</li>
+</ul>
+<p><em>[Figure: Forward and backward timelines of offloading and reloading block i]</em></p>
+<p>Figure 3. Top: block i ’s copies run on a separate offload stream, overlapping block i +1’s forward. Block i ’s GPU copies are dropped at the free point, when block i +1 returns. Bottom: when block i +1’s output gradient is ready, the reload trigger starts block i ’s copies on a reload stream, overlapping block i +1’s backward. Block i ’s replay waits only on the copies it reads.</p>
+<p>图 3。上：块 i 的拷贝在单独的卸载流上运行，与块 i+1 的前向重叠。块 i+1 返回时到释放点，块 i 的 GPU 副本被丢弃。下：块 i+1 的输出梯度就绪时，搬回触发在搬回流上启动块 i 的拷贝，与块 i+1 的反向重叠。块 i 的重放只等待它真正读取的拷贝。</p>
+<p>In forward, pack queues each selected tensor’s copy on the offload stream as soon as block i stashes it. When block i +1 returns, group i ’s free point runs. That gives group i ’s copies all of block i +1’s forward to finish, and it is why at most two groups are on the GPU at once.</p>
+<p>前向时，pack 在块 i 保留每个选中张量的当下，就把拷贝排到卸载流上。块 i+1 返回时，组 i 的释放点运行。组 i 的拷贝因此拥有块 i+1 整个前向的时间来完成，这也是 GPU 上至多同时有两个组的原因。</p>
+<p>In backward, the reload trigger fires when block i +1’s output gradient is ready, one block before block i needs its tensors. The copies overlap block i +1’s backward, which takes roughly twice as long as its forward, and longer still with the remat replay. So a volume that does not stall the forward rarely stalls the backward.</p>
+<p>反向时，块 i+1 的输出梯度一就绪，搬回触发就点火，提前一个块启动。拷贝与块 i+1 的反向重叠，而反向耗时约为前向的两倍，算上 remat 重放还要更久。因此，前向不拖住的拷贝量，反向通常也拖不住。</p>
+<p>Two design choices keep the GPU busy. All waits are GPU-side events between streams, so the CPU never blocks and keeps queuing kernels ahead of the GPU. And there is one stream per direction. The link is full duplex, so one microbatch’s offloads can run while another’s reloads do, and a reload never waits behind a pending offload.</p>
+<p>两个设计选择让 GPU 保持忙碌。所有等待都是流之间的 GPU 侧事件，CPU 永不阻塞，持续提前排队核。每个方向一条流：链路是全双工的，一个微批次的卸载可以与另一个微批次的搬回同时运行，搬回永不排在待执行的卸载后面等。</p>
+<p>The copies themselves run on the GPU’s copy engines, not its SMs. Each storage is copied as one flat block of bytes between GPU memory and a pinned host buffer, which becomes a plain cudaMemcpyAsync . So offloading takes no SMs away from compute. It costs link bandwidth and a little HBM bandwidth. The one exception is FP8 storage (below): its quantize and dequantize steps are kernels on the SMs, but its transfer still goes through the copy engines.</p>
+<p>拷贝本身跑在 GPU 的拷贝引擎上，不占 SM。每份存储作为一整块扁平字节，在 GPU 显存与锁页主机缓冲之间拷贝，落成一个普通的 cudaMemcpyAsync。卸载不从计算手里抢 SM，代价是链路带宽和少量 HBM 带宽。唯一的例外是 FP8 存储（见下文）：它的量化和反量化步骤是跑在 SM 上的核，但传输仍然走拷贝引擎。</p>
+<h2>The Last Block</h2>
+<p>最后一个块</p>
+<p>The timing above needs a block of compute between a group’s copy and its free point, and between its reload trigger and its use. The last block has only the loss in between, so offloading it would stall compute twice. Keep it on the GPU with a block override, BlockRematOverride(blocks=[last_block], offload_block_input=False, offload_regions=[]) , as the llama3_8b_activation_offload recipe does.</p>
+<p>上面的时机安排需要一块计算夹在拷贝与释放点之间、以及搬回触发与使用之间。最后一个块中间只有损失，卸载它会两次拖住计算。用块级覆盖把它留在 GPU 上：BlockRematOverride(blocks=[last_block], offload_block_input=False, offload_regions=[])，llama3_8b_activation_offload 配方正是这样做的。</p>
+<p>Pipeline parallelism needs more work. Every stage has a last block, and offloading those needs the pipeline schedule to drive the stage boundary, the way it already drives FSDP’s unshard and reshard. That is a draft PR .</p>
+<p>流水线并行还需要更多工作。每个阶段都有一个最后的块，卸载这些块需要流水线调度来驱动阶段边界，就像调度已经驱动 FSDP 的取消分片与重新分片那样。这部分还在推进中。</p>
+<h2>Playing Nicely with FSDP2</h2>
+<p>与 FSDP2 共处</p>
+<p>If the design looks familiar, that’s because I borrowed FSDP2’s structure: hooks on each block, one stream per transfer direction, event waits between streams, and a backward prefetch one block ahead, triggered by a hook on the block’s output gradient. So why not build offloading into FSDP2? Because offloading has to understand torch_remat : what is saved versus recomputed, the save-region names, and whether a replay is running. Those concepts do not belong in PyTorch’s FSDP2.</p>
+<p>这套设计眼熟，是因为借用了 FSDP2 的结构：每个块上的钩子、每个传输方向一条流、流之间的事件等待、以及提前一个块的反向预取，由块输出梯度上的钩子触发。那为什么不把卸载做进 FSDP2？因为卸载必须理解 torch_remat：什么被保存、什么被重算，保存区域叫什么名字，重放是否正在运行。这些概念不属于 PyTorch 的 FSDP2。</p>
+<p>Sharing hooks with FSDP2 does mean the order of operations matters.</p>
+<p>与 FSDP2 共用钩子，意味着操作顺序很重要。</p>
+<p>Hook order in backward. When a block’s output gradient is ready, two hooks fire. FSDP2’s pre-backward copies out the block’s gathered weights, and the reload trigger starts reloading the previous block’s activations. FSDP2’s copy-out starts with a tiny CPU-to-GPU copy of a few KB of kernel metadata. This lesson comes from Andrew Gu’s early offloading prototype on H100 ( pytorch/torchtitan#467 ), where the reload was issued first. That tiny copy queued behind the whole reload in the copy engine, stalling a block that did not even read the reloaded activations, and throughput dropped by about 25%.</p>
+<p>反向的钩子顺序。块的输出梯度就绪时，两个钩子同时点火：FSDP2 的 pre-backward 拷出该块聚合好的权重，搬回触发开始搬回前一个块的激活。FSDP2 的拷出以一次几 KB 的核元数据 CPU 到 GPU 小拷贝开头。这个教训来自早期在 H100 上的卸载原型（pytorch/torchtitan#467），当时搬回先发出，那份小拷贝排在整份搬回后面进了拷贝引擎，拖住了一个根本不读搬回激活的块，吞吐下降约 25%。</p>
+<p><em>[Figure: Hook order at the start of a block’s backward]</em></p>
+<p>Figure 4. FSDP2’s pre-backward is a tensor hook on the block’s output; the reload trigger is a pre-hook on the same output’s autograd node. Autograd runs a node’s tensor hooks before its node pre-hooks, so FSDP2’s copy-out is always queued first, and the reload, which waits on the compute stream, starts after its metadata copy.</p>
+<p>图 4。FSDP2 的 pre-backward 是块输出上的张量钩子；搬回触发是同一输出的 autograd 节点上的 pre-hook。autograd 先运行节点的张量钩子，再运行节点 pre-hook，因此 FSDP2 的拷出永远先排队，搬回等待计算流，在元数据拷贝之后启动。</p>
+<p>The fix uses an ordering guarantee in autograd. FSDP2 registers its pre-backward as a tensor hook on the block’s output. The offloader registers its reload trigger as a pre-hook on that output’s autograd node . Autograd runs every tensor hook of a node before any of its node pre-hooks, so the reload is always issued after FSDP2’s pre-backward, whether offloading was applied before or after fully_shard . A plain tensor hook would not have worked, because tensor hooks fire in registration order. GB300’s copy engines did not serialize these copies in our measurements, but the ordering holds on any hardware.</p>
+<p>修法利用 autograd 的一条顺序保证。FSDP2 把 pre-backward 注册为块输出上的张量钩子；卸载器把搬回触发注册为该输出的 autograd 节点上的 pre-hook。autograd 在运行节点的任何 pre-hook 之前，先运行该节点的全部张量钩子，因此无论卸载在 fully_shard 之前还是之后应用，搬回永远在 FSDP2 的 pre-backward 之后发出。普通的张量钩子做不到这一点，因为张量钩子按注册顺序点火。实测中 GB300 的拷贝引擎没有把这些拷贝串行化，但这条顺序保证在任何硬件上都成立。</p>
+<p>FSDP2 CPU parameter offload. FSDP2 can also keep parameter shards in CPU memory ( CPUOffloadPolicy ), and that traffic shares the same link. In block i ’s backward, FSDP2 copies block i –1’s parameter shards to the GPU while the offloader reloads block i –1’s activations, in the same direction. Left alone, the two copies are not ordered, so they share bandwidth and finish together.</p>
+<p>FSDP2 的 CPU 参数卸载。FSDP2 也可以把参数分片放在 CPU 内存里（CPUOffloadPolicy），这份流量共用同一条链路。块 i 的反向中，FSDP2 把块 i-1 的参数分片拷到 GPU，卸载器同时搬回块 i-1 的激活，方向相同。放任不管，两份拷贝没有先后顺序，会共享带宽、同时完成。</p>
+<p><em>[Figure: Sharing the link versus loading parameters first]</em></p>
+<p>Figure 5. The parameters still need an all-gather after their copy; the activations need nothing more. Loading parameters first lets the all-gather overlap the activation reload, which saves up to min(all-gather time, A /BW), where A is the activation bytes and BW the link bandwidth.</p>
+<p>图 5。参数拷贝之后还需要一次 all-gather，激活则不需要。先加载参数，all-gather 就能与激活搬回重叠，节省至多 min(all-gather 时间, A/BW)，其中 A 是激活字节数，BW 是链路带宽。</p>
+<p>If the two copies do not fit inside block i ’s backward, sharing is the worst order: both finish after ( P + A )/BW, and only then can the all-gather start. So each reload also waits on FSDP2’s all_gather_copy_in_stream . I added FSDPModule.get_all_gather_copy_in_stream to PyTorch to expose that stream.</p>
+<p>如果两份拷贝装不进块 i 的反向，共享带宽是最差的顺序：两者都在 (P+A)/BW 之后才完成，all-gather 只能在那之后开始。因此每次搬回还要等待 FSDP2 的 all_gather_copy_in_stream。PyTorch 新增了 FSDPModule.get_all_gather_copy_in_stream 来暴露这条流。</p>
+<h2>Bandwidth, NUMA and Pinned Memory</h2>
+<p>带宽、NUMA 与锁页内存</p>
+<p>Offloading is paid for in bandwidth, so it helps to know how much there is. On both GB300 and Vera Rubin, each CPU (Grace or Vera) is attached to two GPUs over NVLink-C2C.</p>
+<p>卸载用带宽付账，先摸清带宽有多少。GB300 与 Vera Rubin 上，每颗 CPU（Grace 或 Vera）都通过 NVLink-C2C 连接两张 GPU。</p>
+<p><em>[Figure: CPU-GPU copy bandwidth on GB300 and Vera Rubin, local and remote NUMA]</em></p>
+<p>Figure 6. 1 GiB pinned copies on idle hosts, same script on both. Vera Rubin roughly doubles every local case. With the pinned memory on the other CPU (remote), a copy runs at about 0.6× the local bandwidth on GB300 and about 0.1× on Vera Rubin.</p>
+<p>图 6。空闲主机上的 1 GiB 锁页拷贝，两台机器同一脚本。Vera Rubin 的本地情形大致翻倍。锁页内存放在另一颗 CPU 上（远程）时，拷贝带宽在 GB300 上约为本地的 0.6 倍，在 Vera Rubin 上约为本地的 0.1 倍。</p>
+<p>Each GPU’s link is fast on its own, but all host traffic of one CPU, from either GPU and in either direction, shares one budget: about 350 GB/s on Grace and 750–850 GB/s on Vera. Anything else that touches that CPU’s memory, such as a CPU optimizer step, data loading or FSDP2 CPU parameter offload, draws on the same budget.</p>
+<p>每张 GPU 的链路单独看很快，但一颗 CPU 的全部主机流量，无论来自哪张 GPU、哪个方向，都共享一份预算：Grace 上约 350 GB/s，Vera 上 750 至 850 GB/s。其他触碰这颗 CPU 内存的东西，例如 CPU 优化器步、数据加载或 FSDP2 的 CPU 参数卸载，都从同一份预算里扣。</p>
+<p>A useful rule of thumb: a block’s offloads stay hidden when copying its offloaded bytes takes no longer than the next block’s forward. Without pipeline parallelism, offloads and reloads get about 180 GB/s per GPU on GB300 and about 370 GB/s on Vera Rubin. Under pipeline parallelism, one microbatch’s offloads overlap another’s reloads, and each gets about 85 GB/s on GB300 and about 210 GB/s on Vera Rubin. So Vera Rubin can hide roughly twice as many offloaded bytes per block.</p>
+<p>一条实用的经验法则：一个块的卸载字节拷贝耗时不超过下一个块的前向耗时，卸载就能藏住。没有流水线并行时，卸载与搬回在 GB300 上每卡约分到 180 GB/s，在 Vera Rubin 上约 370 GB/s。有流水线并行时，一个微批次的卸载与另一个微批次的搬回重叠，各自在 GB300 上约分到 85 GB/s，在 Vera Rubin 上约 210 GB/s。也就是说，Vera Rubin 每块能藏住的卸载字节约为 GB300 的两倍。</p>
+<p>NUMA binding. Without binding, a rank’s pinned memory lands on whichever NUMA node the allocating thread happened to run on. On the wrong node, it silently loses 40% of its bandwidth on GB300 and 90% on Vera Rubin. TorchTitan’s TrainingEngine now binds each process to its GPU’s NUMA node before anything allocates pinned memory ( #5991 ).</p>
+<p>NUMA 绑定。不绑定时，一个 rank 的锁页内存落在哪颗 NUMA 节点，取决于分配线程当时恰好跑在哪里。落在错误的节点上，带宽在 GB300 上悄悄损失 40%，在 Vera Rubin 上损失 90%。TorchTitan 的 TrainingEngine 现在会在任何锁页内存分配之前，把每个进程绑定到其 GPU 的 NUMA 节点（#5991）。</p>
+<p>Why pinned memory at all? So the copies do not block the CPU. A non_blocking copy from pageable memory still returns only after the data has moved, so the CPU stops queuing kernels for the length of every copy. From pinned memory, the call returns right away, and the CPU stays ahead of the GPU.</p>
+<p>为什么要用锁页内存？为了不让拷贝阻塞 CPU。从可分页内存发起的 non_blocking 拷贝，仍要等数据搬完才返回，CPU 在每份拷贝的时长里停下排队核。从锁页内存发起，调用立刻返回，CPU 始终跑在 GPU 前面。</p>
+<h2>CUDA Graphs</h2>
+<p>CUDA 图</p>
+<p>TorchTitan captures the whole training step in a CUDA graph by default, so offloading has to be capturable. The hooks run once, during capture, and the copies, free points and reload triggers then replay unchanged. Every cross-stream dependency is an event wait, and every GPU buffer is allocated on the compute stream, so all of it can be captured.</p>
+<p>TorchTitan 默认把整个训练步捕获进 CUDA 图，因此卸载必须可捕获。钩子只在捕获时运行一次，拷贝、释放点与搬回触发随后原样回放。所有跨流依赖都是事件等待，所有 GPU 缓冲都在计算流上分配，因此整套机制都能捕获。</p>
+<p>Pinned memory needed one more piece. PyTorch’s caching host allocator never reuses a block allocated during capture, so allocating a pinned buffer per copy would make every captured microbatch hold fresh pinned memory for the life of the process. Instead, each offloader keeps its own pinned buffer pool :</p>
+<p>锁页内存还需要补一块。PyTorch 的缓存主机分配器永不复用捕获期间分配的块，若每份拷贝都分配一块锁页缓冲，每个被捕获的微批次都会在进程整个生命周期里占着新的锁页内存。因此每个卸载器维护自己的锁页缓冲池：</p>
+<ul>
+<li>
+<p>An offload takes a free buffer of the storage’s size rounded up to a power of two, or allocates one. Rounding lets storages whose size changes every step, such as the tokens routed to an expert-parallel rank, share buffers.</p>
+</li>
+<li>
+<p>一次卸载取一块空闲缓冲，大小为存储大小向上取整到 2 的幂，没有就新分配。取整让大小每步都变的存储（例如路由到某个专家并行 rank 的 token）能共享缓冲。</p>
+</li>
+<li>
+<p>When a reload’s copy is queued, its buffer returns to the pool together with the copy’s completion event.</p>
+</li>
+<li>
+<p>搬回拷贝排队时，其缓冲连同拷贝的完成事件一起回到池中。</p>
+</li>
+<li>
+<p>The next offload into that buffer waits on that event, so reuse is ordered on the GPU.</p>
+</li>
+<li>
+<p>下一次卸载写入该缓冲前等待该事件，复用在 GPU 上有序。</p>
+</li>
+</ul>
+<p>The pool grows to the largest amount offloaded but not yet reloaded at any time: one microbatch’s worth with gradient accumulation, times the microbatches in flight under PP. One caveat: reuse inside a graph is correct only if the graph contains both the offload and the reload of every transfer, since replay reuses the host addresses recorded at capture. Both of TorchTitan’s graph modes (the whole step, or one microbatch group per graph) satisfy this. Separate forward and backward graphs with several microbatches in flight would not, and that is not enforced yet.</p>
+<p>池的大小长到任意时刻已卸载但尚未搬回的最大量：梯度累积时是一个微批次的量，流水线并行时乘以在途微批次个数。有一个前提：图内复用只有当图同时包含每次传输的卸载与搬回时才正确，因为回放复用捕获时记录的主机地址。TorchTitan 的两种图模式（整步一张图，或每个微批次组一张图）都满足。多个微批次在途时把前向与反向拆成两张图则不满足，这一点目前尚未强制检查。</p>
+<h2>Results</h2>
+<p>实测结果</p>
+<p>Numerics. Offloading moves tensors and copies them back unchanged, so it does not change numerics. On debug-size models, loss and gradient norm are bitwise identical with and without offloading across Llama 3 (including PP schedules and CUDA graphs), DeepSeek-V3 with Dist-MoE, LoRA and expert parallelism, and Muse Spark with TP, EP and LoRA.</p>
+<p>数值。卸载只是搬运张量再原样拷回，不改变数值。调试规模的模型上，开卸载与不开卸载的损失和梯度范数逐位一致，覆盖 Llama 3（包括流水线并行调度与 CUDA 图）、带 Dist-MoE 的 DeepSeek-V3、LoRA 与专家并行，以及带 TP、EP 与 LoRA 的 Muse Spark。</p>
+<p>Muse Spark 816B on 64 GPUs. The real test for offloading is a model that barely fits. We used TorchTitan’s 64-GPU Muse Spark 816B CP1 MXFP8 benchmark recipe (FSDP 64, EP 64, one sequence per GPU) and ran it under FakePG on one GPU, on both GB300 and Vera Rubin. FakePG runs the full per-GPU computation of the 64-GPU job without real communication, while the offload copies still cross the real CPU–GPU link. The recipe saves the attention regions and the MoE projections, offloads them along with every block’s input, and keeps the last block on the GPU. We compared it against four remat-only policies that change only the remat config:</p>
+<p>64 卡 Muse Spark 816B。卸载的真正考验是勉强装得下的模型。实测用 TorchTitan 的 64 卡 Muse Spark 816B CP1 MXFP8 基准配方（FSDP 64、EP 64、每卡一个序列），在 GB300 与 Vera Rubin 上各用 FakePG 在单卡运行。FakePG 完整执行 64 卡任务的每卡计算，但不做真实通信，卸载拷贝仍跨越真实的 CPU 与 GPU 链路。配方保存注意力区域与 MoE 投影，把它们连同每个块的输入一起卸载，最后一个块留在 GPU 上。对照组是四个只改 remat 配置的纯 remat 策略：</p>
+<ul>
+<li>
+<p>Same saves, no offload. Keep everything the recipe saves on the GPU.</p>
+</li>
+<li>
+<p>同样的保存，不卸载：配方保存的一切都留在 GPU 上。</p>
+</li>
+<li>
+<p>Base saves. Keep only the recipe’s base saves (inner attention and the Dist-MoE region) on the GPU, and recompute the other attention regions and the MoE projections.</p>
+</li>
+<li>
+<p>基础保存：只把配方的基础保存（内层注意力与 Dist-MoE 区域）留在 GPU 上，其余注意力区域与 MoE 投影重算。</p>
+</li>
+<li>
+<p>Dist-MoE saves. Keep only the Dist-MoE region, and recompute all of attention.</p>
+</li>
+<li>
+<p>Dist-MoE 保存：只保留 Dist-MoE 区域，注意力全部重算。</p>
+</li>
+<li>
+<p>Full remat. Save no regions.</p>
+</li>
+<li>
+<p>全量 remat：不保存任何区域。</p>
+</li>
+</ul>
+<p>At 32K tokens per GPU, only remat + offload fits. With all 62 layers, the recipe peaks at 262 GiB of GB300’s 276.6 GiB. Every other policy runs out of memory in the first step, on both machines, even full remat. Why doesn’t recomputing everything help? Because of the block inputs. Block-level remat always stashes each block’s input, since that is where the backward replay starts. So 62 × 512 MiB, about 31 GiB, stays on the GPU no matter what the policy recomputes. Only offloading can move it.</p>
+<p>每卡 32K token 时，只有 remat 加卸载装得下。62 层全开，配方峰值 262 GiB，GB300 总量为 276.6 GiB。其他策略在两台机器上都在第一步爆显存，全量 remat 也不例外。为什么全部重算也帮不上忙？因为块输入。块级 remat 永远保留每个块的输入，那是反向重放的起点。于是 62 乘 512 MiB、约 31 GiB，无论策略重算什么都留在 GPU 上。只有卸载能把它搬走。</p>
+<p>At 16K tokens per GPU, offloading is both faster and smaller. With one 16K sequence per GPU, and nothing else changed, the remat-only policies fit, so we can measure what offloading saves:</p>
+<p>每卡 16K token 时，卸载既更快又更省。每卡一个 16K 序列、其他不变，纯 remat 策略装得下了，可以量出卸载省下多少：</p>
+<table>
+<thead>
+<tr>
+<th>Policy</th>
+<th>GB300 step time</th>
+<th>Vera Rubin step time</th>
+<th>Peak memory</th>
+<th>Saved by offload</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Remat + offload (recipe)</td>
+<td>3.01 s</td>
+<td>1.73 s</td>
+<td>228.3 GiB</td>
+<td>–</td>
+</tr>
+<tr>
+<td>Same saves, no offload</td>
+<td>out of memory</td>
+<td>out of memory</td>
+<td>–</td>
+<td>–</td>
+</tr>
+<tr>
+<td>Base saves</td>
+<td>3.12 s (+3.9%)</td>
+<td>1.81 s (+4.5%)</td>
+<td>270.8 GiB</td>
+<td>42.5 GiB (15.7%)</td>
+</tr>
+<tr>
+<td>Dist-MoE saves</td>
+<td>3.20 s (+6.5%)</td>
+<td>1.84 s (+5.9%)</td>
+<td>255.0 GiB</td>
+<td>26.8 GiB (10.5%)</td>
+</tr>
+<tr>
+<td>Full remat</td>
+<td>3.21 s (+6.7%)</td>
+<td>1.84 s (+5.8%)</td>
+<td>255.0 GiB</td>
+<td>26.8 GiB (10.5%)</td>
+</tr>
+</tbody>
+</table>
+<p>Every remat-only policy is slower and uses more memory than remat + offload. The closest one, base saves, recomputes what the recipe offloads (except inner attention, which it keeps on the GPU). It is 116 ms per step slower on GB300 and 78 ms slower on Vera Rubin, and it needs 42.5 GiB more memory, which puts it at 274.5 GiB of GB300’s 276.6 GiB as seen by the driver. Keeping the recipe’s saves on the GPU without offloading still runs out of memory. Peak memory is the same on both machines. Vera Rubin runs about 1.7× faster, so recompute costs fewer milliseconds there, but the ranking does not change.</p>
+<p>每个纯 remat 策略都比 remat 加卸载更慢、更吃显存。最接近的基础保存把配方卸载的东西改为重算（内层注意力除外，它留在 GPU 上），在 GB300 上每步慢 116 ms，在 Vera Rubin 上慢 78 ms，还要多用 42.5 GiB 显存，按驱动口径达到 GB300 的 274.5 GiB，总量 276.6 GiB。把配方的保存留在 GPU 上而不卸载，仍然爆显存。峰值显存在两台机器上相同。Vera Rubin 快约 1.7 倍，重算在那里少花几毫秒，但排名不变。</p>
+<p>These FakePG runs isolate what offloading does on one GPU. For the full 64-GPU results of this workload on Vera Rubin NVL72, with real communication and activation offloading among the optimizations, see the PyTorch blog post Meta and NVIDIA Accelerate a Muse Spark Open Pretraining Workload 4× on Vera Rubin NVL72 with TorchTitan .</p>
+<p>这些 FakePG 运行隔离出卸载在单卡上的作用。同一负载在 Vera Rubin NVL72 上的完整 64 卡结果带真实通信，卸载是其中的优化之一，见 PyTorch 博客 Meta and NVIDIA Accelerate a Muse Spark Open Pretraining Workload 4× on Vera Rubin NVL72 with TorchTitan。</p>
+<p><em>[Figure: Muse Spark 816B benchmark: remat only versus remat plus offload at 32K and 16K tokens per GPU]</em></p>
+<p>Figure 7. TorchTitan’s Muse Spark 816B CP1 MXFP8 benchmark recipe, all 62 layers, under FakePG on one GPU (logical 64 GPUs), steps 11–30. Left: at 32K tokens per GPU, only remat + offload fits. Middle and right: at 16K, every remat-only policy that fits is slower and uses more memory. Step times are means of 3 runs (2 for Dist-MoE saves and full remat), and repeats agreed within 1.5%.</p>
+<p>图 7。TorchTitan 的 Muse Spark 816B CP1 MXFP8 基准配方，62 层全开，FakePG 单卡运行（逻辑 64 卡），第 11 至 30 步。左：每卡 32K token 时只有 remat 加卸载装得下。中与右：16K 时每个装得下的纯 remat 策略都更慢、更吃显存。步时为 3 次运行均值（Dist-MoE 保存与全量 remat 为 2 次），重复运行之间相差在 1.5% 以内。</p>
+<p>Llama 3 8B: the memory–throughput curve. On a smaller dense model, the question is not whether it fits but how much memory offloading can free without slowing training down. That depends on how much you offload relative to the compute available to hide it.</p>
+<p>Llama 3 8B 的显存与吞吐曲线。在更小的稠密模型上，问题不是装不装得下，而是卸载能在不拖慢训练的前提下释放多少显存。这取决于卸载量与可用来藏拷贝的计算量之比。</p>
+<p><em>[Figure: Llama 3 8B: peak memory and throughput as more is offloaded]</em></p>
+<p>Figure 8. Llama 3 8B, FSDP over 4 GB300 GPUs, 8K tokens per GPU, whole-step CUDA graph, NUMA binding, median of 30 steps. Offloading the block inputs and the attention regions frees 8.4 GiB at unchanged throughput. Offloading more keeps lowering memory, but the copies no longer fit behind compute.</p>
+<p>图 8。Llama 3 8B，FSDP 跨 4 张 GB300，每卡 8K token，整步 CUDA 图，NUMA 绑定，30 步中位数。卸载块输入与注意力区域释放 8.4 GiB，吞吐不变。卸载更多，显存继续下降，但拷贝不再装得进计算背后。</p>
+<p>Each row is a different point on the memory–throughput curve:</p>
+<p>每一行是显存与吞吐曲线上的一个点：</p>
+<ul>
+<li>
+<p>Offloading the block inputs and what the attention regions keep moves 8.75 GiB per forward and costs nothing measurable. Peak memory drops from 60.82 to 52.43 GiB. This is the llama3_8b_activation_offload recipe.</p>
+</li>
+<li>
+<p>卸载块输入与注意力区域保留的内容，每次前向搬运 8.75 GiB，代价测不出来。峰值显存从 60.82 GiB 降到 52.43 GiB。这就是 llama3_8b_activation_offload 配方。</p>
+</li>
+<li>
+<p>Adding the SwiGLU input ( w13 ) moves 15.5 GiB, cuts peak memory by a quarter, and costs 8.9% throughput.</p>
+</li>
+<li>
+<p>再加上 SwiGLU 输入（w13），搬运 15.5 GiB，峰值显存减少四分之一，吞吐代价 8.9%。</p>
+</li>
+<li>
+<p>Offloading everything the save regions retain moves 22.3 GiB, saves 22.1 GiB of peak memory, and costs 29% throughput.</p>
+</li>
+<li>
+<p>卸载保存区域保留的一切，搬运 22.3 GiB，峰值显存省 22.1 GiB，吞吐代价 29%。</p>
+</li>
+</ul>
+<p>The setup matters. Without CUDA graphs or NUMA binding, the copies compete with the CPU that launches kernels: on 2 GB300 GPUs the recipe still saves 8.5 GiB, but throughput drops by 5%.</p>
+<p>配置细节也影响结果。没有 CUDA 图或 NUMA 绑定时，拷贝会与负责启动核的 CPU 竞争：在 2 张 GB300 上，配方仍省 8.5 GiB，但吞吐下降 5%。</p>
+<p>What offloading cannot reach yet. On Muse Spark 816B LoRA (8 GB300 GPUs, FSDP 8 × EP 8, 4K tokens), offloading lowers peak memory from 252.84 GiB to between 245.44 GiB (block inputs, −1.0% throughput) and 238.57 GiB (everything, −3.9%). The savings are smaller because Dist-MoE keeps its expert intermediates in its own buffers (28.95 GiB per GPU here), not in autograd saves, so the offloader never sees them. Offloading those buffers is future work.</p>
+<p>卸载目前够不到的地方。Muse Spark 816B LoRA（8 张 GB300，FSDP 8 乘 EP 8，4K token）上，卸载把峰值显存从 252.84 GiB 降到 245.44 GiB（只卸载块输入，吞吐降 1.0%）至 238.57 GiB（全部卸载，吞吐降 3.9%）之间。节省较小，是因为 Dist-MoE 把专家中间结果放在自己的缓冲里（此处每卡 28.95 GiB），不在 autograd 的保存项中，卸载器看不到它们。卸载这些缓冲是后续工作。</p>
+<h2>Storing Activations in FP8</h2>
+<p>用 FP8 存储激活</p>
+<p>Once retained activations went through one place, the activation store, a natural next step was to change how they are stored, not only where. JavaZero ( #6449 ) added block-wise FP8 storage: E4M3 values with one FP32 scale per 128 elements, about half the bytes of BF16. It is chosen per region and is independent of offloading:</p>
+<p>保留的激活既然都经过同一个地方，也就是激活存储，自然的下一步是改变存储方式，而不只是存储位置。块级 FP8 存储已经落地（#6449）：E4M3 数值，每 128 个元素一个 FP32 缩放因子，字节数约为 BF16 的一半。它按区域选择，与卸载相互独立：</p>
+<table>
+<thead>
+<tr>
+<th>Region matches</th>
+<th>Stored as</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>neither</td>
+<td>original dtype, on GPU</td>
+</tr>
+<tr>
+<td>offload_regions only</td>
+<td>original dtype, on CPU</td>
+</tr>
+<tr>
+<td>quantization.regions only</td>
+<td>FP8, on GPU</td>
+</tr>
+<tr>
+<td>both</td>
+<td>FP8, on CPU: half the copy and half the pinned buffer</td>
+</tr>
+</tbody>
+</table>
+<pre><code class="language-python">fp8 = Float8Blockwise128Quantizer.Config
+config.activation_remat = DefaultActivationRematConfig(quantization=fp8(regions=[&quot;feed_forward.*&quot;]))
+</code></pre>
+<p>Quantization is not free: quantizing in forward and dequantizing in backward are kernels on the compute stream, so they take SM time. Moving the FP8 payload does not, since it is copied as bytes on the copy engines like any other storage. Halving the bytes matters most when the link is the bottleneck. On DeepSeek-V3 16B with EP 2 on GB200, offloading everything ran at 16.0K tokens/s per GPU in BF16 and 22.6K in FP8 (+41%), with pinned memory dropping from 96 to 51 GiB per GPU. Unlike offloading, FP8 storage does change numerics, which is why it is chosen per region. In small-scale tests, feed-forward regions tracked BF16 closely, attention regions were less forgiving, and the attention log-sum-exp stays in FP32.</p>
+<p>量化不是免费的：前向的量化与反向的反量化是计算流上的核，要花 SM 时间。搬运 FP8 载荷则不花，载荷和其他存储一样作为字节在拷贝引擎上拷贝。字节减半在链路成为瓶颈时最有价值。DeepSeek-V3 16B 在 GB200 上 EP 2，全部卸载时 BF16 跑到每卡 16.0K token/s，FP8 跑到 22.6K token/s，提高 41%，锁页内存从每卡 96 GiB 降到 51 GiB。与卸载不同，FP8 存储确实改变数值，因此按区域选择。小规模测试中，前馈区域与 BF16 跟得很紧，注意力区域更不宽容，注意力的 log-sum-exp 保持 FP32。</p>
+<h2>Closing Thoughts</h2>
+<p>结语</p>
+<p>That’s it for this post. Offloading is a simple and powerful way to make the most of GPU memory. Together with remat, it gives a rich set of trade-offs between performance and memory, chosen region by region. With Vera Rubin’s faster NVLink-C2C link and larger host memory, we believe offloading will become a critical technique for long-context training.</p>
+<p>卸载是把 GPU 显存用足的一条简单而有力的路。与 remat 配合，它给出一组丰富的性能与显存权衡，逐个区域选择。随着 Vera Rubin 的 NVLink-C2C 链路更快、主机内存更大，卸载会成为长上下文训练的关键技术。</p>
+<p>An earlier devlog described a graph-based offloading pass for TorchTitan’s graph_trainer , which rewrites the traced graph. This post covered the eager path that most TorchTitan recipes use. It is built on torch_remat ’s saved-tensor hooks, so it composes directly with the remat regions from the previous post.</p>
+<p>此前还有一篇 devlog 讲图式卸载路线，改写 TorchTitan graph_trainer 追踪出的图。这里讲的是多数 TorchTitan 配方走的 eager 路径，它建在 torch_remat 的保存张量钩子之上，因此与 remat 区域直接组合。</p>
+<h2>References</h2>
+<p>参考文献</p>
+<ul>
+<li>
+<p>TorchTitan activation store design doc</p>
+</li>
+<li>
+<p>Activation offloading on torch_remat saved-tensor hooks (#6020)</p>
+</li>
+<li>
+<p>Reload after FSDP2’s parameter copy-in (#6137)</p>
+</li>
+<li>
+<p>NUMA binding in TrainingEngine (#5991)</p>
+</li>
+<li>
+<p>Block-wise FP8 activation storage (#6449)</p>
+</li>
+<li>
+<p>torch_remat offloading guide</p>
+</li>
+<li>
+<p>Meta and NVIDIA Accelerate a Muse Spark Open Pretraining Workload 4× on Vera Rubin NVL72 with TorchTitan</p>
+</li>
+<li>
+<p>Making torch_remat work in TorchTitan</p>
+</li>
+<li>
+<p>Graph-based CPU offloading for TorchTitan</p>
+</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
