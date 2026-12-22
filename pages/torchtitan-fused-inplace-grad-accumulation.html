@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.336 PyTorch TorchTitan梯度累积融合:权重梯度直接累加进.grad,少跑2914个核吞吐涨4.91% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.336 PyTorch TorchTitan梯度累积融合:权重梯度直接累加进.grad,少跑2914个核吞吐涨4.91%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://docs.pytorch.org/devlogs/distributed/2026-12-16-fused-inplace-grad-accumulation-in-torchtitan/">https://docs.pytorch.org/devlogs/distributed/2026-12-16-fused-inplace-grad-accumulation-in-torchtitan/</a></div>
+<h1>No.336 PyTorch TorchTitan梯度累积融合:权重梯度直接累加进.grad,少跑2914个核吞吐涨4.91%</h1>
+<ul>
+<li>原文链接：https://docs.pytorch.org/devlogs/distributed/2026-12-16-fused-inplace-grad-accumulation-in-torchtitan/</li>
+<li>收藏日期：2026-12-22</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（训练）</li>
+<li>标签：并行策略（训练）、Kernel 优化</li>
+<li>一句话要点：梯度累积时第一个微批次之后的每个微批次都要多跑一个加法核把权重梯度临时张量并入 .grad，TorchTitan 把累加融合进 WGRAD 尾声直接写回已有缓冲，DeepSeek-V3 16B 在 16 张 GB300 上中位吞吐涨 4.91%、GPU 时间跨度降 5.43%、两次回放少跑 2,914 个独立累加核、显存无变化。</li>
+</ul>
+<h2>Fused In-Place Gradient Accumulation in TorchTitan</h2>
+<p>TorchTitan 中的融合原地梯度累积</p>
+<p>TL;DR – With gradient accumulation, every microbatch after the first runs two GPU kernels per weight: a dW op (usually a matmul) that writes the weight gradient to a temporary tensor, and an add that folds it into .grad. We fused the two so the weight-gradient matmul accumulates directly into the existing .grad buffer. On DeepSeek-V3 16B across 16 GB300 GPUs this gave 4.91% higher median throughput, a 5.43% shorter captured GPU span, and removed 2,914 standalone accumulation kernels on pipeline rank 0 across two replays, with no change in live or peak memory.</p>
+<p>要点：梯度累积时，第一个微批次之后的每个微批次都要为每个权重跑两个 GPU 核：一个 dW 算子（通常是矩阵乘）把权重梯度写进临时张量，另一个加法核再把临时张量并入 .grad。融合后，权重梯度矩阵乘直接累加进已有的 .grad 缓冲。DeepSeek-V3 16B 在 16 张 GB300 上实测，中位吞吐提高 4.91%，捕获到的 GPU 时间跨度缩短 5.43%，流水线 rank 0 在两次回放中共少跑 2,914 个独立累加核，实时显存与峰值显存均无变化。</p>
+<p>To make this work we:</p>
+<p>落地这套融合需要四处改动：</p>
+<ul>
+<li>added scaled accumulating matmul operators (scaled_addmm and <code>scaled_addmm_</code>) to PyTorch for MXFP8;</li>
+<li>wrote a custom autograd backward in TorchTitan that updates .grad in place and hands it back to autograd without counting it twice;</li>
+<li>pointed DistMoE's grouped expert kernels at the correct gradient buffers; and</li>
+<li>
+<p>added the same fusion to TorchTitan's compiled backward graphs.</p>
+</li>
+<li>
+<p>为 PyTorch 新增带缩放的累加矩阵乘算子 scaled_addmm 与 <code>scaled_addmm_</code>，供 MXFP8 使用；</p>
+</li>
+<li>在 TorchTitan 中编写自定义 autograd 反向，原地更新 .grad 后交回 autograd，且不重复计数；</li>
+<li>让 DistMoE 的分组专家核指向正确的梯度缓冲；</li>
+<li>把同样的融合加入 TorchTitan 编译后的反向图。</li>
+</ul>
+<h2>Background: where the extra kernel comes from</h2>
+<p>背景：多出的那个核从哪里来</p>
+<p>Take a linear layer. The forward pass computes y = x @ W.T. In backward, given dy (the gradient of the loss with respect to y), the gradient with respect to the weight is dy.T @ x. We call this matmul WGRAD. With gradient accumulation, each microbatch produces its own WGRAD contribution, and those contributions are summed into W.grad.</p>
+<p>以线性层为例，前向计算 y = x @ W.T。反向时给定 dy（损失对 y 的梯度），权重梯度为 dy.T @ x，这个矩阵乘称为 WGRAD。梯度累积时，每个微批次产生一份 WGRAD 贡献，各份贡献累加进 W.grad。</p>
+<p>PyTorch does this summing in the AccumulateGrad node attached to each leaf parameter. Assume the step starts with W.grad = None:</p>
+<p>PyTorch 的累加由挂在每个叶参数上的 AccumulateGrad 节点完成。设一步开始时 W.grad = None：</p>
+<ul>
+<li>First microbatch. W.grad is empty, so AccumulateGrad can usually attach WGRAD's output as W.grad directly, as long as the tensor's layout and ownership allow it. There is no extra kernel.</li>
+<li>
+<p>Every later microbatch. W.grad already holds the running sum. WGRAD writes its result to a new temporary tensor, and AccumulateGrad then launches a second kernel that adds the temporary into W.grad in place.</p>
+</li>
+<li>
+<p>第一个微批次：W.grad 为空，只要张量的布局与所有权允许，AccumulateGrad 通常可以直接把 WGRAD 的输出挂为 W.grad，不产生额外核。</p>
+</li>
+<li>后续每个微批次：W.grad 已保存当前累加和。WGRAD 先把结果写进新的临时张量，AccumulateGrad 再启动第二个核，把临时张量原地加进 W.grad。</li>
+</ul>
+<p>The gradient buffer itself is already reused, so no new gradient memory is allocated. The cost is the round trip: one kernel writes the temporary to GPU memory and a second kernel reads it back. With 32 microbatches per step, that happens 31 times for every weight.</p>
+<p>梯度缓冲本身已经复用，不会新分配梯度显存。代价在往返搬运：一个核把临时张量写进 GPU 显存，第二个核再读回来。每步 32 个微批次时，每个权重都要经历 31 次这样的往返。</p>
+<p>Autograd also accumulates gradients within a single backward pass, when two branches send gradients to the same node (see input buffers). That is a separate mechanism. This work only targets accumulation into a leaf parameter's .grad across backward calls.</p>
+<p>单次反向内部也会累加梯度，例如两条分支把梯度送到同一节点，这靠输入缓冲完成，属于另一套机制。这里处理的是跨多次反向调用、向叶参数 .grad 的累加。</p>
+<h2>The idea: accumulate inside the weight-gradient kernel</h2>
+<p>核心思路：在权重梯度核内部完成累加</p>
+<p>Instead of writing the new contribution out and adding it in a second kernel, WGRAD loads the current gradient, adds the new contribution to it, and writes the sum back to the same buffer. One kernel does the work of two.</p>
+<p>与其把新贡献写出、再用第二个核相加，不如让 WGRAD 载入当前梯度，把新贡献加进去，再把总和写回同一缓冲。一个核完成两个核的工作。</p>
+<p>Figure 1: G is the parameter's gradient buffer and ΔWᵢ is the new contribution. Top: WGRAD writes ΔWᵢ to memory and a separate kernel reads it back and adds it to G. Bottom: WGRAD adds ΔWᵢ to G before writing its result. Both paths load and update G; only the top one also writes and rereads ΔWᵢ.</p>
+<p>图1：G 为参数的梯度缓冲，ΔWᵢ 为新贡献。上排：WGRAD 把 ΔWᵢ 写进显存，独立核再读回并加到 G。下排：WGRAD 在写出结果前先把 ΔWᵢ 加到 G。两条路径都要载入并更新 G，只有上排还要写出并重读 ΔWᵢ。</p>
+<h2>Handing the updated buffer back to autograd</h2>
+<p>把更新后的缓冲交回 autograd</p>
+<p>Fusing the add into the kernel is the easy part. The harder part is that autograd still expects backward to return a weight gradient, and AccumulateGrad adds whatever we return to W.grad.</p>
+<p>把加法融合进核是容易的部分。更难的是 autograd 仍期望反向返回一份权重梯度，而 AccumulateGrad 会把返回的任何内容再加到 W.grad 上。</p>
+<p>Here is a concrete example. W.grad holds 2 and the new contribution is 3. Our kernel updates the buffer in place to 5. If backward now returns that buffer, AccumulateGrad sees 5 already stored in W.grad, receives another 5 from backward, adds them, and stores 10. The contribution has been counted twice.</p>
+<p>举一个具体例子。W.grad 保存 2，新贡献为 3，融合核把缓冲原地更新为 5。如果反向此时返回该缓冲，AccumulateGrad 看到 W.grad 中已有 5，又从反向收到另一个 5，相加后存入 10，同一份贡献被计了两次。</p>
+<p>To control this handoff, we wrote a custom autograd.Function backward. After updating the buffer, it keeps a local reference to it, sets the parameter's .grad to None, and returns the buffer. AccumulateGrad sees an empty field and attaches the returned tensor, so the 5 is stored exactly once. Clearing the field does not free the tensor, because our local reference keeps it alive. As on the first microbatch, whether autograd can attach it without cloning still depends on its layout and reference count.</p>
+<p>为控制这次交接，TorchTitan 编写了自定义 autograd.Function 反向。更新缓冲后，反向保留一份本地引用，把参数的 .grad 置为 None，再返回该缓冲。AccumulateGrad 看到字段为空，便把返回的张量挂上去，5 只存入一次。清空字段不会释放张量，因为本地引用仍使其存活。与第一个微批次相同，autograd 能否不克隆直接挂载，仍取决于张量的布局与引用计数。</p>
+<p>Figure 2: In both paths the kernel has already updated the buffer to 5. Left: returning it while W.grad still points at it makes autograd store 10. Right: we clear the parameter's field first, so autograd attaches 5 exactly once.</p>
+<p>图2：两条路径中核都已把缓冲更新为 5。左：在 W.grad 仍指向该缓冲时返回它，autograd 存入 10。右：先清空参数字段，autograd 只把 5 挂载一次。</p>
+<p>The weight-gradient part of the custom backward is short. The input and bias gradients follow their usual paths.</p>
+<p>自定义反向中权重梯度部分很短，输入梯度与偏置梯度走各自的常规路径。</p>
+<pre><code>grad = weight.grad
+if grad is None:
+    return compute_wgrad(...)
+accumulate_wgrad_into(grad, ...)
+weight.grad = None
+return grad
+</code></pre>
+<p>Why not a separate main_grad buffer? We considered accumulating into a dedicated main_grad buffer instead. Backward could then return no weight gradient at all, but every downstream consumer (gradient reduction, clipping, zeroing and the optimizer) would need to know about the extra buffer. Keeping the gradient in .grad lets all of them keep using the standard PyTorch interface unchanged.</p>
+<p>为什么不用独立的 main_grad 缓冲？另一种方案是累加进专用的 main_grad 缓冲，反向便可以完全不返回权重梯度。但下游每个消费者，包括梯度规约、梯度裁剪、清零与优化器，都必须认识这块额外缓冲。梯度留在 .grad 中，下游全部可以继续使用标准 PyTorch 接口，无需改动。</p>
+<h2>New PyTorch operators for scaled matmuls</h2>
+<p>为带缩放矩阵乘新增 PyTorch 算子</p>
+<p>For BF16 linears, PyTorch already had what we needed: addmm computes beta × input + alpha × (A @ B), and addmm_ does the same in place. MXFP8 WGRAD is different. Its inputs are low-precision values with decoding scales, and they go through scaled_mm, which had no accumulating variant. So we added two operators to PyTorch:</p>
+<p>BF16 线性层所需的算子 PyTorch 已有：addmm 计算 beta × input + alpha × (A @ B)，addmm_ 原地完成同样的计算。MXFP8 的 WGRAD 不同，输入是带解码缩放因子的低精度数值，走 scaled_mm，此前没有累加变体。因此 PyTorch 新增两个算子：</p>
+<ul>
+<li>scaled_addmm computes beta × input + alpha × scaled_mm(A, B) and returns a new tensor.</li>
+<li>
+<p><code>scaled_addmm_</code> computes the same thing and writes it into input in place, when the layout and scale recipe support it.</p>
+</li>
+<li>
+<p>scaled_addmm 计算 beta × input + alpha × scaled_mm(A, B)，返回新张量。</p>
+</li>
+<li><code>scaled_addmm_</code> 计算同样的结果，并在布局与缩放配方支持时原地写入 input。</li>
+</ul>
+<p>For gradient accumulation, alpha and beta are both 1. In TorchTitan's MXFP8 linear, the first backward of a step uses scaled_mm and every later backward uses <code>scaled_addmm_</code>.</p>
+<p>梯度累积时 alpha 与 beta 均为 1。TorchTitan 的 MXFP8 线性层在一步的第一次反向使用 scaled_mm，后续每次反向使用 <code>scaled_addmm_</code>。</p>
+<h2>Numerics: one fewer rounding step</h2>
+<p>数值：少一次舍入</p>
+<p>Inside the WGRAD matmul, the tensor cores accumulate products in FP32. The epilogue is the final stage of the kernel, which converts those results and stores them. That is where we do the accumulation: load the previous gradient, widen it to FP32 if needed, add the FP32 contribution, and round once to the buffer's dtype when storing.</p>
+<p>WGRAD 矩阵乘内部，张量核以 FP32 累加乘积。尾声（epilogue）是核的最后阶段，负责转换并存出结果，累加正是在这里完成：载入先前梯度，需要时拓宽到 FP32，加上 FP32 贡献，存出时一次性舍入到缓冲的数据类型。</p>
+<p>Figure 3: Our epilogue adds the new FP32 WGRAD result to the previous gradient in FP32, then stores the updated gradient in the buffer's dtype.</p>
+<p>图3：尾声把新的 FP32 WGRAD 结果加到先前梯度上，全程 FP32，再按缓冲的数据类型存出更新后的梯度。</p>
+<p>The unfused path rounds twice: once when WGRAD stores its contribution as BF16, and again when the add kernel stores the sum. The fused path skips the first rounding, which can change the result. Near 1.0, neighboring BF16 values are 2⁻⁷ = 0.0078125 apart, so the next value above 1 is 1.0078125 and the midpoint between them is 1.00390625. Suppose a BF16 buffer holds 1 and the FP32 contribution is about 0.003914:</p>
+<p>未融合路径舍入两次：WGRAD 把贡献存为 BF16 时一次，加法核存出总和时再一次。融合路径跳过第一次舍入，结果因此可能不同。1.0 附近相邻 BF16 数值间隔为 2⁻⁷ = 0.0078125，1 的下一个数值是 1.0078125，两者中点为 1.00390625。设 BF16 缓冲保存 1，FP32 贡献约为 0.003914：</p>
+<ul>
+<li>Unfused. The contribution is first stored as BF16, which rounds it to 0.00390625. Adding that to 1 lands exactly on the midpoint, and round-half-to-even picks 1. The update is lost.</li>
+<li>
+<p>Fused. The sum is formed in FP32 as about 1.003914, slightly above the midpoint, so the store rounds up to 1.0078125.</p>
+</li>
+<li>
+<p>未融合：贡献先存为 BF16，舍入为 0.00390625。与 1 相加恰好落在中点上，向偶数舍入选中 1，这次更新丢失。</p>
+</li>
+<li>融合：总和在 FP32 中约为 1.003914，略高于中点，存出时向上舍入为 1.0078125。</li>
+</ul>
+<p>Fusion removes one rounding point, not all of them. A BF16 buffer still rounds on every store, while an FP32 buffer keeps FP32 precision between backwards. It also means fused and unfused runs are not bitwise identical.</p>
+<p>融合去掉的是一个舍入点，不是全部舍入点。BF16 缓冲每次存出仍会舍入，FP32 缓冲则在多次反向之间保持 FP32 精度。这也意味着融合与未融合两次运行的结果不是逐位一致的。</p>
+<h2>DistMoE: getting the expert kernels to accumulate</h2>
+<p>DistMoE：让专家核完成累加</p>
+<p>DistMoE's grouped WGRAD kernels already supported both modes we needed. They can overwrite the destination (for the first contribution) or accumulate into it with output_accum (for later contributions). We only had to give them the right gradient buffer for each expert weight: W13, which holds the gate and up projections, and W2, which holds the down projection.</p>
+<p>DistMoE 的分组 WGRAD 核原本就支持所需的两种模式：覆盖目标（第一份贡献），或用 output_accum 累加进目标（后续贡献）。缺的只是为每个专家权重给出正确的梯度缓冲：保存门控与上投影的 W13，以及保存下投影的 W2。</p>
+<p>Our first pipeline integration fused nothing: every launch stayed in overwrite mode. We were looking up .grad on the prepared local view of each weight, but under fully sharded data parallelism (FSDP) the gradient field belongs to the outer parameter. The view returned None on every microbatch, so the kernels treated every contribution as the first one.</p>
+<p>第一次流水线集成时融合没有生效，每次启动都停留在覆盖模式。原因在于 .grad 查的是每个权重准备好的本地视图，而在全分片数据并行（FSDP）下，梯度字段属于外层参数。本地视图在每个微批次都返回 None，核便把每份贡献都当作第一份。</p>
+<p>To fix it, TorchTitan now passes the outer W13 and W2 parameters to DistMoE. DistMoE resolves their local gradient storage and checks both destinations before either kernel writes. Later contributions then run with output_accum enabled, and the buffers are returned through the same autograd handoff described above.</p>
+<p>修复方法是 TorchTitan 把外层 W13 与 W2 参数传给 DistMoE。DistMoE 解析出两者的本地梯度存储，并在任一核写入前检查两个目标。后续贡献随后启用 output_accum 运行，缓冲经前述同一套 autograd 交接返回。</p>
+<p>Figure 4: TorchTitan passes the two outer parameters so DistMoE can find the full local gradient buffers. The grouped WGRAD kernels overwrite those destinations on the first contribution and accumulate into them on later ones.</p>
+<p>图4：TorchTitan 传入两个外层参数，DistMoE 据此找到完整的本地梯度缓冲。分组 WGRAD 核在第一份贡献时覆盖这些目标，后续贡献时累加进去。</p>
+<h2>When the fusion applies</h2>
+<p>融合的适用条件</p>
+<p>The kernel can only accumulate in place if three conditions hold.</p>
+<p>核只有在三个条件同时成立时才能原地累加。</p>
+<h3>1. The full local gradient must survive across backwards</h3>
+<ol>
+<li>完整的本地梯度必须跨反向存活</li>
+</ol>
+<p>In-place accumulation needs a destination that persists from one backward to the next. Pipeline parallelism provides this naturally. In the schedule we tested, each stage ran 32 microbatches before FSDP reduced its gradients: the first backward filled the buffer and the other 31 accumulated into it. FSDP's reduce-scatter then combined gradients across data-parallel ranks and left each rank holding only a shard, so the next step's first WGRAD needs a full local destination again.</p>
+<p>原地累加需要一个从一次反向存续到下一次反向的目标。流水线并行天然提供这种条件。实测调度中，每个阶段在 FSDP 规约其梯度前运行 32 个微批次：第一次反向填满缓冲，其余 31 次累加进去。随后 FSDP 的 reduce-scatter 跨数据并行 rank 合并梯度，每个 rank 只剩一个分片，下一步的第一次 WGRAD 需要重新获得完整的本地目标。</p>
+<p>The same rule applies to single-program multiple-data (SPMD) training without pipelining. With one backward per reduction, each parameter receives one contribution and there is nothing to fuse. When gradient synchronization is delayed, several backwards can accumulate into the same buffer as long as the full local gradient stays available. Here "full local" means the complete gradient for the weight this rank computes with. Under tensor or expert parallelism, that weight may already be a slice of the model's weight.</p>
+<p>同样的规则适用于无流水线的单程序多数据（SPMD）训练。每次规约只对应一次反向时，每个参数只收到一份贡献，没有可融合的对象。延迟梯度同步时，只要完整的本地梯度保持可用，多次反向可以累加进同一缓冲。这里的完整本地指该 rank 计算所用权重的完整梯度，在张量并行或专家并行下，该权重本身可能已是模型权重的一个切片。</p>
+<p>Figure 5: Each B is one backward. The middle and lower rows reuse a full local gradient buffer across several backwards. FSDP reduce-scatter consumes that buffer and produces a shard.</p>
+<p>图5：每个 B 代表一次反向。中间与下排在多次反向间复用完整的本地梯度缓冲。FSDP reduce-scatter 消费该缓冲并产出分片。</p>
+<h3>2. The buffer must have a dtype the kernel can update</h3>
+<ol>
+<li>缓冲的数据类型必须能被核更新</li>
+</ol>
+<p>Our runs used BF16 gradients with BF16 reduction. Older FSDP code paths could keep the accumulated gradient in a private buffer when the dtypes differed, leaving .grad empty and giving the kernel nothing to accumulate into. Newer FSDP exposes the unsharded gradient, and the BF16 Linear tests also exercise an FP32 buffer.</p>
+<p>实测运行使用 BF16 梯度与 BF16 规约。较旧的 FSDP 代码路径在数据类型不一致时可能把累加梯度保存在私有缓冲中，.grad 保持为空，核没有可累加的目标。较新的 FSDP 会暴露未分片梯度，BF16 Linear 测试也覆盖了 FP32 缓冲。</p>
+<h3>3. Each backward must hand back one coordinated contribution per parameter</h3>
+<ol>
+<li>每次反向必须为每个参数交回一份协调好的贡献</li>
+</ol>
+<p>A tied weight may be used by several backward nodes, and overlapping kernels can race on the same buffer. Those cases need coordination before any kernel can update the buffer in place. Split pipeline schedules that call autograd.grad() receive the requested gradients directly rather than through .grad, so we disable the eager handoff there. The compiled path below covers this case.</p>
+<p>绑定权重可能被多个反向节点使用，重叠运行的核会在同一缓冲上竞态。这类情况需要在任一核原地更新缓冲前先做协调。调用 autograd.grad() 的拆分流水线调度直接接收请求的梯度，不经 .grad，因此这类调度禁用即时模式的交接。编译路径覆盖这一情形。</p>
+<h2>Compiled backward graphs</h2>
+<p>编译后的反向图</p>
+<p>The eager path reads and clears a Python attribute, which a traced graph cannot do. When TorchTitan builds a backward graph, we instead pass the stage's accumulation buffer into the graph as an explicit input. The graph starts out with a weight-gradient producer followed by an add_ into that buffer, and we rewrite the pair into a single in-place operator wherever the producer supports it:</p>
+<p>即时路径读取并清空 Python 属性，追踪得到的图无法这样做。TorchTitan 构建反向图时，改为把阶段的累加缓冲作为显式输入传入图。图中起初是权重梯度生产者后跟一个写入该缓冲的 add_，只要生产者支持，就把这一对改写为单个原地算子：</p>
+<table>
+<thead>
+<tr>
+<th>Weight-gradient producer</th>
+<th>Fused in-place operator</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>BF16 matmul (aten.mm)</td>
+<td>aten.addmm_</td>
+</tr>
+<tr>
+<td>MXFP8 scaled matmul (aten._scaled_mm, aten._scaled_mm_v2)</td>
+<td>aten._<code>scaled_addmm_</code></td>
+</tr>
+<tr>
+<td>DistMoE block-scaled grouped WGRAD (dist_moe.block_scaled_backward)</td>
+<td>dist_moe.block_scaled_backward_accumulate_</td>
+</tr>
+<tr>
+<td>DistMoE BF16 grouped WGRAD (dist_moe.bf16_backward)</td>
+<td>dist_moe.bf16_backward_accumulate_</td>
+</tr>
+<tr>
+<td>Anything else</td>
+<td>Unchanged (keeps add_)</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>权重梯度生产者</th>
+<th>融合原地算子</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>BF16 矩阵乘（aten.mm）</td>
+<td>aten.addmm_</td>
+</tr>
+<tr>
+<td>MXFP8 带缩放矩阵乘（aten._scaled_mm、aten._scaled_mm_v2）</td>
+<td>aten._<code>scaled_addmm_</code></td>
+</tr>
+<tr>
+<td>DistMoE 块缩放分组 WGRAD（dist_moe.block_scaled_backward）</td>
+<td>dist_moe.block_scaled_backward_accumulate_</td>
+</tr>
+<tr>
+<td>DistMoE BF16 分组 WGRAD（dist_moe.bf16_backward）</td>
+<td>dist_moe.bf16_backward_accumulate_</td>
+</tr>
+<tr>
+<td>其他</td>
+<td>不变（保留 add_）</td>
+</tr>
+</tbody>
+</table>
+<p>We reset the stage buffer at the start of each accumulation window and reduce it after the last contribution. Because the buffer is explicit, split weight backward also gets a destination it can update. Under CUDA graph replay, the buffer addresses and the order of updates are fixed at capture time, so replay simply reruns the recorded kernels without repeating the Python-level decisions made during capture.</p>
+<p>阶段缓冲在每个累加窗口开始时重置，在最后一份贡献后规约。缓冲是显式的，拆分权重反向也能获得可更新的目标。CUDA 图回放时，缓冲地址与更新顺序在捕获时固定，回放只需重跑记录好的核，不再重复捕获期间的 Python 层决策。</p>
+<h2>Results</h2>
+<p>实测结果</p>
+<h3>Setup</h3>
+<p>配置</p>
+<p>We trained DeepSeek-V3 16B on 16 GB300 GPUs with 4 pipeline ranks, 2 virtual stages per rank and 32 microbatches per step. We toggled fusion independently for dense MXFP8 linears and for DistMoE, and compared each run against a control with both off.</p>
+<p>DeepSeek-V3 16B 在 16 张 GB300 上训练，4 个流水线 rank、每 rank 2 个虚拟阶段、每步 32 个微批次。融合分别对稠密 MXFP8 线性层与 DistMoE 独立开关，每组运行都与两者全关的对照组比较。</p>
+<p>Throughput is the median over 25 steps. The captured GPU span is averaged over two profiled replays across the four sampled ranks. Kernel counts come from pipeline rank 0 over the same two replays.</p>
+<p>吞吐取 25 步的中位数。捕获到的 GPU 时间跨度在两次带性能分析的回放、四个采样 rank 上取平均。核数量取流水线 rank 0 在同样两次回放中的计数。</p>
+<p>Isolating the effect. Our first DistMoE comparison changed more than accumulation: the fused run also took a different execution path. We traced the copies missing from that run to activation-offset packing in the registered op. For the numbers below, the control and fused runs use the same eager path, so accumulation is the only difference.</p>
+<p>隔离影响。第一次 DistMoE 对照改变的不止累加方式：融合运行还走了不同的执行路径。追踪后确认，该运行中缺失的拷贝来自注册算子内部的激活偏移打包。以下数字中对照与融合运行使用同一条即时路径，唯一差异是累加方式。</p>
+<h3>Throughput and kernel counts</h3>
+<p>吞吐与核数量</p>
+<table>
+<thead>
+<tr>
+<th>Fusion enabled for</th>
+<th>Median throughput</th>
+<th>Accumulation kernels removed (rank 0, 2 replays)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Dense MXFP8 linears only</td>
+<td>+3.40%</td>
+<td>2,170</td>
+</tr>
+<tr>
+<td>DistMoE only</td>
+<td>+1.91%</td>
+<td>744</td>
+</tr>
+<tr>
+<td>Both</td>
+<td>+4.91%</td>
+<td>2,914 (8,042 → 5,128)</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>启用融合的范围</th>
+<th>中位吞吐</th>
+<th>少跑的累加核（rank 0，2 次回放）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>仅稠密 MXFP8 线性层</td>
+<td>+3.40%</td>
+<td>2,170</td>
+</tr>
+<tr>
+<td>仅 DistMoE</td>
+<td>+1.91%</td>
+<td>744</td>
+</tr>
+<tr>
+<td>两者都启用</td>
+<td>+4.91%</td>
+<td>2,914（8,042 → 5,128）</td>
+</tr>
+</tbody>
+</table>
+<p>With both paths enabled, the captured GPU span fell by 5.43%. The DistMoE count is exactly what we predicted: 6 routed layers × 2 expert weight groups × 31 later microbatches × 2 replays = 744. WGRAD and communication kernel counts did not change, so the only kernels removed were the standalone accumulations.</p>
+<p>两条路径都启用时，捕获到的 GPU 时间跨度下降 5.43%。DistMoE 的核数量与预测完全一致：6 个路由层 × 2 组专家权重 × 31 个后续微批次 × 2 次回放 = 744。WGRAD 与通信核数量没有变化，少跑的只有独立累加核。</p>
+<p>Figure 6: Top: each run compared with the control. Bottom: standalone accumulation kernels removed on pipeline rank 0 across two profiled replays.</p>
+<p>图6：上排为各组运行与对照组的对比。下排为流水线 rank 0 在两次带性能分析的回放中少跑的独立累加核。</p>
+<h3>Why the gain is smaller than the work removed</h3>
+<p>收益为何小于少跑的工作量</p>
+<p>For DistMoE, the accumulating epilogue added about 4–4.5 ms per replay while removing 22–26 ms of standalone accumulation kernels. Some of those kernels overlapped with other work, so only part of the saving shows up in step time.</p>
+<p>DistMoE 的累加尾声每次回放多花约 4 至 4.5 ms，同时少跑 22 至 26 ms 的独立累加核。其中一部分核原本与其它工作重叠，因此节省只有一部分体现在步时上。</p>
+<h3>Memory</h3>
+<p>显存</p>
+<p>Measured live and peak memory were unchanged. The peak is set by persistent gradients, prepared weights and CUDA graph pools, none of which this change affects.</p>
+<p>实测实时显存与峰值显存均无变化。峰值由常驻梯度、准备好的权重与 CUDA 图内存池决定，这次改动不影响三者中的任何一个。</p>
+<h2>References</h2>
+<ul>
+<li>PyTorch: scaled_addmm and <code>scaled_addmm_</code>; Compiler support for fused accumulation; FSDP unsharded gradient dtype</li>
+<li>TorchTitan: BF16 Linear, including FP32-buffer test; DistMoE adapter and eager integration; Split-backward handling; Stage accumulators, pipeline graph accumulation, storage views and ordered accumulation chains; DistMoE graph integration</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
