@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.339 Mooncake在AWS EFA上搬KV缓存:无连接SRD让每网卡只开一个端点,新对端接入快266倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.339 Mooncake在AWS EFA上搬KV缓存:无连接SRD让每网卡只开一个端点,新对端接入快266倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://kvcache.ai/blog/mooncake-on-aws-efa/">https://kvcache.ai/blog/mooncake-on-aws-efa/</a></div>
+<h1>No.339 Mooncake在AWS EFA上搬KV缓存:无连接SRD让每网卡只开一个端点,新对端接入快266倍</h1>
+<ul>
+<li>原文链接：https://kvcache.ai/blog/mooncake-on-aws-efa/</li>
+<li>收藏日期：2026-12-22</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、推理可观测</li>
+<li>一句话要点：Mooncake 为 AWS EFA 的无连接 SRD 传输单独做了一套传输层，每块网卡只开一个共享端点、对端只是地址向量里的一行，QP 用量与对端数解耦，新对端首批传输从 8.95 秒降到 33.6 毫秒；p6-b300 加速器写带宽 780 GB/s 达线速 97.5%，256K 输入 PD 开销只占 TTFT 的 0.33%，Store 作 HiCache L3 让聚合吞吐提升 1.40 至 1.63 倍。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>PD 分离把跨节点 KV 传输放在每个首 token 之前，传输层设计直接决定首 token 延迟与可扩展的对端规模。EFA 的 SRD 是无连接、硬件重传、不保序的传输，与 InfiniBand、RoCE 的 RC 连接模型根本不同，照搬连接式设计会在 QP 资源上先撞墙。这篇给出完整的适配路径：寻址模型、大页注册、打包共存与实测带宽，SGLang 与 vLLM 两条接入路径都给了可直接用的配置。</p>
+<h2>核心结论</h2>
+<ul>
+<li>对端即地址：每块本地网卡一个共享 FI_EP_RDM 端点，对端是地址向量中的 fi_addr_t 行，QP 用量恒定为每网卡一个。p5 单网卡 256 个 QP 现在可接纳远超 256 个对端，每个约 15.5 毫秒；p5en 新对端 16×16 网卡对首批传输 33.6 毫秒，此前 8.95 秒。</li>
+<li>TB 级 Store 池靠大页：网卡页表约 2200 万表项，4 KB 页只映射约 88 GiB 每网卡，2 MB 页约 44 TB。THP 默认开启、跨 NUMA 交错、按 2 MB 页映射；超 max_mr_size（p5en 192 GB）自动切块。1.5 TB 池 30.5 秒建好，到单客户端约 108 GB/s；纯 CPU r8i 单 EFA 跑满线速 8.5 GiB/s。</li>
+<li>打包共存：libfabric 运行时 dlopen、不打包，与 NCCL 的 aws-ofi-nccl 插件共享同一份 libfabric 与 EFA 设备；默认 wheel（0.3.14 起）同时覆盖 EFA、InfiniBand、RoCE，搬运 CUDA 显存、主机内存与 Trainium HBM。</li>
+<li>带宽接近线速：p6-b300 加速器写 780 GB/s（97.5%），p5 389 GB/s（97%），p5en 365 GB/s（91%），trn2 266 至 271 GB/s（67%）。CPU 列受主机 PCIe、交换机上行与 DRAM 带宽限制，传输层设置改不了。block_size 从 64 KB 改 1 MB，p5en 从 97 升到 365 GB/s。</li>
+<li>拓扑本地注册：GPU 显存只在自己 PCIe 交换机下的网卡注册，2.8T 模型 8 rank KV 池注册从 35.0 秒降到 5.2 秒，vLLM 1P1D 两侧就绪从 822 秒降到 308 秒，带宽不变。</li>
+<li>每请求成本低：Kimi K2.6（1T，INT4，TP=8）两台 p5en、并发 1、256K 输入，PD 比聚合基线多 95 毫秒，占 28.6 秒 TTFT 的 0.33%，搬运 8.8 GB KV；与 NIXL libfabric 后端相差 0.7% 以内，比 TCP 快 45 至 211 毫秒。</li>
+<li>Store 复用上下文：AgentX 轨迹输入输出比约 143 比 1。DeepSeek-V4.1-Flash 跨两台 p6-b200，Store 作 HiCache L3 时聚合吞吐提升 1.40 至 1.63 倍、TTFT p90 从 16.1 秒降到 1.9 秒；跨实例提示词 27042 个 token 只重算 162 个。cache_aware 路由下收益降到约 1.04 倍。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>寻址模型</h3>
+<p>第一版每对端一组端点，每端点占一个 QP，p6-b300（Q=768、对端跨 16 网卡）上限 48 个对端。共享端点后上限消除而非抬高，接入不再需要逐网卡对创建启用端点。</p>
+<h3>内存注册</h3>
+<p>两个约束：max_mr_size 限制单次注册，页表表项数限制可映射总量。解法是大页加自动切块，容器内用 THP 零配置，能控制主机时预留 hugetlb；memfd 缓冲区不能用 THP 必须 hugetlb。运行中新增 Store 节点，客户端无需重启。</p>
+<h3>接入方式</h3>
+<p>SGLang 设置 MOONCAKE_PROTOCOL=efa 并指定 mooncake 传输后端；HiCache 存储后端同样适用，另设 write_through。vLLM 在 kv-transfer-config 里设 mooncake_protocol 为 efa，无需改代码。libfabric 需 1.18 或更新。</p>
+<h2>局限</h2>
+<ul>
+<li>trn2 加速器带宽只到线速 67%，未解释差距来源。</li>
+<li>CPU 路径带宽受主机限制，Store 池的实际吞吐上限由实例拓扑决定，选型时需按实例核对。</li>
+<li>L3 收益强依赖路由方式，cache_aware 路由下只剩约 1.04 倍。</li>
+<li>数据面已达线速，PD 固定开销在控制面（预填充等解码预分配 KV），该部分尚未优化。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>无连接网络上把对端建模为地址而非连接，资源用量与对端数解耦。</li>
+<li>注册内存时先算页表预算：表项数乘页大小决定可映射上限，大页是 TB 级池的必需品。</li>
+<li>GPU 缓冲区只在拓扑本地网卡注册，启动时间大幅缩短且不损带宽。</li>
+<li>传输块大小是第一旋钮，64 KB 到 1 MB 带来数倍带宽差。</li>
+<li>KV 逐块随预填充发送，传输藏在计算之后，PD 开销可压到 TTFT 的千分之几。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
