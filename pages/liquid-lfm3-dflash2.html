@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.341 草稿树按芯片内存计算比定大小:4-bit目标上DFlash2树验证,手机178 tok/s、笔记本1353 tok/s · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.341 草稿树按芯片内存计算比定大小:4-bit目标上DFlash2树验证,手机178 tok/s、笔记本1353 tok/s</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.liquid.ai/blog/lfm3-dflash2">https://www.liquid.ai/blog/lfm3-dflash2</a></div>
+<h1>No.341 草稿树按芯片内存计算比定大小:4-bit目标上DFlash2树验证,手机178 tok/s、笔记本1353 tok/s</h1>
+<ul>
+<li>原文链接：https://www.liquid.ai/blog/lfm3-dflash2</li>
+<li>收藏日期：2026-12-23</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化</li>
+<li>一句话要点：Liquid AI 为 LFM3-1.7B 与 LFM3-VL-2B 发布 DFlash2 草稿模型：每位置多候选按路径概率建树、目标模型树掩码一次验证；草稿树大小按芯片内存与计算比定，M5 Max 用 15 得 1,353 tok/s（3.4 倍），Galaxy S26 Ultra 用 34 得 178 tok/s（4.5 倍），输出分布不变。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>投机解码在边缘设备上的收益取决于验证成本随草稿规模的扩展方式，而这由芯片的内存与计算比决定。这篇把树大小当作硬件参数而非模型参数，给出同一套起草器在高带宽笔记本 GPU 与紧带宽手机 NPU 两端的取舍与实测，并处理了 4-bit 量化目标与 BF16 训练之间的检查点选择问题。</p>
+<h2>核心结论</h2>
+<ul>
+<li>建树方式：起草器一次前向为全部位置提出候选（块大小 16，起草 15 个 token），选择器按整条路径概率打分，最高的 K 个候选构成连通树；节点分数为父分数乘条件概率，永不超过父分数。有把握时长路径，没把握时分叉。</li>
+<li>验证方式：树掩码下节点只关注提示词与祖先，目标模型一次前向验证整棵树；全不匹配至少得一个免费 token。采样用改进拒绝采样，输出分布与目标模型单独运行相同。</li>
+<li>训练与选点：起草器在 BF16 模型 SGLang rollout 上训练，运行时对 4-bit 目标；验证损失不够选检查点，每轮用 4-bit 目标测接受率选。M5 Max 用 Q4_0 QAD 检查点，Galaxy 用 Snapdragon NPU 格式（4-bit 权重乘 8-bit 激活，校准量化），起草器无需按芯片重训。</li>
+<li>M5 Max（树 15）：文本采样 1,353 tok/s（基线 400，3.4 倍），各文本集合 1,172 至 1,482；视觉 1,283 tok/s（基线 426，3.0 倍）。贪心文本 1,596、视觉 1,389 tok/s，每遍接受 5.9 对采样 5.1 个 token。</li>
+<li>Galaxy S26 Ultra（树 34）：文本采样 178 tok/s（基线 40，4.5 倍），各集合 164 至 190；视觉 195 tok/s（基线 51，3.8 倍）。贪心文本 214、视觉 209 tok/s；手机发热无冷却的持续速度，全部前向在 NPU 上。采样每遍接受 5.4 个 token，高于 M5 Max 的 5.1。</li>
+<li>引擎：自研推理引擎把芯片专用核与投机算法一起设计，Apple 芯片版已公开；算力较少的 M4 等设备另有 DSpark 起草器。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>为什么换 DFlash2</h3>
+<p>最新一代边缘芯片有剩余算力起草更大的块，提高接受率；LFM2.5 代用 DSpark，这一代用块并行起草加树验证。</p>
+<h3>测量口径</h3>
+<p>文本五个 SpecForge 集合 2,320 条提示词，视觉 MMSpec 测试划分 600 样本；推荐采样为温度 0.1、top-k 50、重复惩罚 1.1；各集合等权重平均。手机基线在子集上测（每文本集合 50 条、每 MMSpec 主题 2 样本），因无起草器时速度变化小。</p>
+<h2>局限</h2>
+<ul>
+<li>只测两台参考设备，树大小对其他芯片的最优值未给出公式或扫描曲线。</li>
+<li>手机基线为子集测量，4.5 倍与 3.8 倍的基线分母样本量小。</li>
+<li>起草器训练轮次、数据规模与接受率随轮次的数值只在图里，正文未给表。</li>
+<li>引擎只公开 Apple 芯片版，Snapdragon 侧实现细节未公开。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>草稿规模按内存与计算比定：带宽紧、计算有余的芯片用更大的树摊薄权重读取，高带宽芯片用小树。</li>
+<li>路径概率 top-K 建树自动保证连通，不需要固定树形模板。</li>
+<li>量化目标的起草器选点看量化版接受率，不看 BF16 验证损失。</li>
+<li>贪心与采样的速度差定位在接受数而非目标模型，调优先看每遍接受 token 数。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
