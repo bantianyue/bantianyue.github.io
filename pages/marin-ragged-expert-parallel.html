@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.340 专家并行换ragged_all_to_all:Marin 535B预训练丢token率3.4%降到0.01%,MFU 21.5%升到29.4% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.340 专家并行换ragged_all_to_all:Marin 535B预训练丢token率3.4%降到0.01%,MFU 21.5%升到29.4%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://marin.community/blog/2026/12/14/upgrading-the-engine-in-flight/">https://marin.community/blog/2026/12/14/upgrading-the-engine-in-flight/</a></div>
+<h1>No.340 专家并行换ragged_all_to_all:Marin 535B预训练丢token率3.4%降到0.01%,MFU 21.5%升到29.4%</h1>
+<ul>
+<li>原文链接：https://marin.community/blog/2026/12/14/upgrading-the-engine-in-flight/</li>
+<li>收藏日期：2026-12-23</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（训练）</li>
+<li>标签：并行策略（训练）、MoE 架构、MFU</li>
+<li>一句话要点：Marin 535B-A23B 预训练中途把专家并行传输从普通 all-to-all 池化分波换成原生 XLA ragged_all_to_all，接收缓冲按接收 GPU 池化（桶数 24,576 降到 64），token 分配丢弃率从 3.4% 降到 0.01%；传输三项优化合计约加 15% 吞吐，叠加后续核优化后 4K 上下文 MFU 从 21.5% 升到 29.4%，时间表压缩约三周。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>大型 MoE 预训练的专家并行传输设计直接决定丢弃率与 MFU 两个硬指标，且要在不中断数月训练的前提下中途换引擎。这篇给出完整实录：为什么原生集合通信的池化粒度能把丢弃率压两个数量级，移植现成巨核为什么在该技术栈上不成立，飞行中换核的验证门槛怎么定，以及 SFT 冻结路由器偏置后严重不均衡的兜底路线。</p>
+<h2>核心结论</h2>
+<ul>
+<li>丢弃根源是缓冲粒度：普通 all-to-all 按（发送方，专家）设固定容量，EP64、384 专家共 24,576 个桶，容量因子 1 时丢弃率 7% 至 12%；启动方案粗化到（发送方，接收方）4,096 个桶加 3 波复用、容量因子 1.15，丢弃率 3.4%。ragged_all_to_all 按接收方池化只剩 64 个桶，丢弃率降到 0.01%。</li>
+<li>Mixture-of-Kittens 移植无收益：不用 FP8 量化使通信 SM 内融合无从发挥，两个共享专家放大计算受限区，流水线策略与已有池化分波重叠；三条移植路线（custom call、部分移植、Pallas 全译）并行尝试后放弃。</li>
+<li>传输三优化合计约加 15%：每接收专家一次更新、token 直接按专家顺序落位，去掉接收端排序与逆排序，加 7.8%；拷贝核把 token 均匀分给 CTA 并允许跨更新边界，加 4.2%，补丁已合入 OpenXLA 随 JAX 0.12.0 发布；拷贝网格限制在 152 个 SM 中的 32 个，暴露时间从每步 1.7 秒减半到 0.8 秒，加 2.8%。两遍专家重叠加 PGLE 另有 1.6%，因复杂度未部署。</li>
+<li>飞行中换核的验证：每次升级与旧运行并排跑 200 步，配对指标（损失、丢弃率、MFU、峰值显存）过门槛才晋升；风险改动另训 d768 阶梯对照。不丢训练留出损失低 0.0046 nats（2.6741 对 2.6787），约少用 1% 步数达到相同损失。</li>
+<li>全程轨迹：390k 步、18T token，MFU 21.5%（启动）到 23.1%（9 月 9 日 ragged 切换）到 24.1%（32-SM 拷贝核）到 26.8%（原生 SM100 FA4 加尾部掩码移除）到 29.4%（MoE 核，4K 上下文）；16K 扩展 30.7%、65K 扩展 33.3%（注意力 FLOPs 抬高 MFU，每秒 token 数降 11%）。</li>
+<li>不均衡兜底：SFT 冻结路由器偏置后单专家负载超均值 35 倍；静态专家放置把早期平均丢弃从 5.0% 降到 0.8%，但路由漂移使最后一层丢弃升到 15.8%。每步动态复制 6 个热专家到每个 rank，步时开销 3% 至 5%；收尾轮次处理溢出尾巴，只为活跃行付费、复用同一块小缓冲，原型零丢弃且步时增量可忽略。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>ragged 传输的接口与流程</h3>
+<p>ragged_all_to_all 的大小与偏移是设备张量，全程 GPU 运行无主机同步，允许每对端多次非相邻更新。流程：all-gather（EP，E）计数矩阵算 output_offsets，分发，专家 FFN 用 ragged_dot，第二次 ragged 送回，逆置换加权求和。K 从 EP 提高到 EP 乘本地专家数后，落位即专家序。</p>
+<h3>从跑不起来到跑快</h3>
+<p>EP64 早期回退主机协调后端只有 15% MFU；XLA 的多节点 NVLink one-shot 路径与 NCCL 设备 API 的 device-initiated 后端落地后到 20% 至 21%，再靠三项优化超过池化分波（单机架 MFU 22.9% 对 22.7%，丢弃 2.7% 降到 0.022%）。</p>
+<h3>长上下文与 SFT</h3>
+<p>上下文 4K 到 16K 到 65K 再到 262K（150B token），65K 时容量因子 1.15 提到 1.5，丢弃保持 0.2% 以下。SFT 的极端不均衡靠动态热专家复制与收尾轮次，静态放置会被路由漂移拖垮。</p>
+<h2>局限</h2>
+<ul>
+<li>两遍重叠加 PGLE 的 1.6% 未部署，集合通信暴露仍有优化空间。</li>
+<li>收尾轮次只是原型，完整 SFT 规模下零丢弃的步时代价未给出实测数字。</li>
+<li>结论绑定 JAX/XLA 技术栈与 GB200 NVL72 拓扑，PyTorch 栈的对应收益需另行验证。</li>
+<li>65K 的 33.3% MFU 含注意力 FLOPs 膨胀，每秒 token 数实际下降 11%，跨上下文 MFU 不可直接比较。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>固定缓冲的丢弃问题先看粒度：池化越粗，相对波动越小，同一容量因子下溢出概率越低。</li>
+<li>集合通信的通用接口（多次非相邻更新）可以直接换来数据布局优化，省掉本地排序。</li>
+<li>拷贝类核的 CTA 分配要按工作量均衡而非按更新数，偏斜分布下尾巴由最过载 CTA 决定。</li>
+<li>通信核占满全部 SM 会挡住重叠，限制网格给计算留资源，暴露时间可减半。</li>
+<li>中途换核用并排 200 步配对门槛加小模型阶梯对照，把数月训练的换引擎风险关进可验证范围。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
