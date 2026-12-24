@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.346 Cloudflare TEPD分离:分词与视觉编码独立扩缩,生产p95首token延迟降51.9% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.346 Cloudflare TEPD分离:分词与视觉编码独立扩缩,生产p95首token延迟降51.9%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://blog.cloudflare.com/tepd-disaggregation/">https://blog.cloudflare.com/tepd-disaggregation/</a></div>
+<h1>No.346 Cloudflare TEPD分离:分词与视觉编码独立扩缩,生产p95首token延迟降51.9%</h1>
+<ul>
+<li>原文链接：https://blog.cloudflare.com/tepd-disaggregation/</li>
+<li>收藏日期：2026-12-24</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、推理可观测</li>
+<li>一句话要点：Cloudflare 把分词与视觉编码从预填充拆成独立服务（TEPD 分离），先分词拿到确切 token 序列再做 KV 缓存感知路由，命中前缀的图像跳过编码；生产 p95 TTFT 降 51.9%、每秒提示 token 增 24.2%，四个单 GPU 编码器副本支撑整个生产部署。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>这是 PD 分离向流水线前段继续拆分的完整生产标本：拆分顺序本身就是机制，先分词让缓存命中在路由前可算，编码按命中结果决定做不做。KV Lookup 最终一致索引、快速失败重试、编码器传输缓冲区泄漏等工程细节都有实测数字，可直接对照多模态推理服务的拆分设计。</p>
+<h2>核心结论</h2>
+<ul>
+<li>架构：Rust 负载均衡器编排分词（CPU，vLLM launch render 入口，不加载权重）、视觉编码（专用 GPU，vLLM --mm-encoder-only）、预填充、解码四阶段，各池独立扩缩；四个单 GPU 编码器副本支撑整个生产部署。</li>
+<li>顺序关键：负载均衡器复刻 DeepSeek 图像定尺寸算法，只看文件头算视觉特征网格（如 1024×768 产生 19×25 网格、占 496 个 token 位置），先分词并判定 KV 命中，再决定是否调用编码器，避免重复预处理与大图传输。</li>
+<li>KV 缓存感知路由：复刻 vLLM 页哈希（token ID 加图像标识加前页哈希），查 L1/L2 本地与 L3 Mooncake 的最长已缓存前缀；KV Lookup 订阅 ZeroMQ 增删事件维护最终一致索引，约 10 GiB 内存跟踪约 7.45 亿个 Mooncake 缓存键，p95 查询 5 毫秒。预填充时间估算计入 Mooncake 加载量、未缓存 token、注意力二次成本、调度步开销与队列积压，不再需要会话亲和头。</li>
+<li>跳过重复编码：被可复用 KV 前缀完全覆盖的图像不再编码；其余图像并行编码，视觉嵌入经 EC 连接器与 Mooncake RDMA 直达预填充 GPU 显存，不经负载均衡器；元数据请求并行转发，预填充可先加载缓存页。索引预测错时预填充快速失败，负载均衡器用新视图重试。</li>
+<li>缓冲区泄漏：每预填充 GPU 预留 4 GiB 视觉嵌入缓冲区；请求等图超时后已到达嵌入曾无限期滞留，上游修复在请求结束时释放（其他活跃请求仍需要时保留）。</li>
+<li>分词吞吐：每副本 3 vCPU 加 fastokens 0.3.5，64K 提示吞吐从 1 副本每秒 525 万 token 近线性扩到 6 副本 2913 万；完整 API 中 2 个渲染器与本地分词持平（每秒 104 请求）；百万 token 提示远程分词 p50 TTFT 从 1.01 秒升到 1.43 秒，单渲染器分词 10 毫秒、token ID 转 JSON 73 毫秒。</li>
+<li>编码分离基准：4×H200 预填充加 8×H200 解码，512 个 MP-DocVQA 问题；32 并发 TEPD 吞吐为 PD 的 4.2 倍（按活跃 GPU 3.1 倍），p90 TTFT 降 84%（3.16 秒到 0.49 秒），编码图像 278 张对 1485 张，减少 81%，两配置提示 token 复用率同为 99.36%。</li>
+<li>路由基准：QuALITY 48 并发，GPU 缓存命中率 58.2% 升到 87.3%，Mooncake 加载占比 33.2% 降到 5.0%，引擎排队时间降 84%，p50 TTFT 不变。</li>
+<li>生产：p50 TTFT 降到 1 秒以下，p95 TTFT 降 51.9%（10.31 秒到 4.96 秒），每秒提示 token 增 24.2%，预填充队列 p99 等待减半（4.43 秒到 2.20 秒）；L1 命中 34% 升到 51%，L1 未命中中 L3 复用 76% 升到 86%，跳过 92.36% 的编码。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>单体推理的四个问题</h3>
+<p>请求排队（单分词 worker 拖住后续请求、GPU 闲等）、GPU 显存（编码器静态显存挤占 KV 缓存且大多闲置）、故障隔离（图像处理致命故障带下整个预填充 pod，重启数分钟）、扩缩绑定（长文本要分词不要编码，多图反之，扩一全扩）。</p>
+<h3>Mooncake 读取的调度步问题</h3>
+<p>早期预发布中 Mooncake 读取中位数仅 8 毫秒，但需读取请求到调度中位数 486 毫秒对本地命中 11 毫秒，差在等四到五个调度步。补丁后目标页一分配就开始读，worker 直接向调度器报告完成，短读同一步内结束。</p>
+<h2>局限</h2>
+<ul>
+<li>基准与生产数字来自单一模型 DeepSeek-V4.1-Flash-1214，其视觉网格只由图像尺寸决定这一性质是先分词后编码成立的前提，换模型未必成立。</li>
+<li>百万 token 提示远程分词有额外成本，JSON 转换 73 毫秒远超分词本身 10 毫秒。</li>
+<li>生产对比的两个时间窗流量构成与集群规模不同，51.9% 与 24.2% 不是严格同条件对照。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>拆分顺序设计：把能让后续决策变精确的阶段前置，先拿到确切 token 序列再路由与决定编码。</li>
+<li>最终一致缓存索引加快速失败重试，用可重试的偶发错误换查询成本与延迟。</li>
+<li>按命中结果跳过昂贵阶段，编码、预处理都可被前缀复用短路。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
