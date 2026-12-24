@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.352 MXFP8权重梯度分组GEMM:缩放地址砍八倍,MI355X上快BF16两倍多 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.352 MXFP8权重梯度分组GEMM:缩放地址砍八倍,MI355X上快BF16两倍多</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://indianspeedster.github.io/blog/mxfp8-wgrad-grouped-gemm/">https://indianspeedster.github.io/blog/mxfp8-wgrad-grouped-gemm/</a></div>
+<h1>No.352 MXFP8权重梯度分组GEMM:缩放地址砍八倍,MI355X上快BF16两倍多</h1>
+<ul>
+<li>原文链接：https://indianspeedster.github.io/blog/mxfp8-wgrad-grouped-gemm/</li>
+<li>收藏日期：2026-12-24</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、训练核心流程</li>
+<li>一句话要点：MXFP8 缩放只占约三十二分之一字节，却与数据各占 1,024 个 lane 地址；协作取缩放把地址降到每步 128 个，参差窗口、缩放预重排等叠加后 MI355X 上达 2,174–2,522 TFLOP/s，快 BF16 2.13–2.45 倍。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>低精度训练的瓶颈常被归到带宽或算力，这篇把账算到 lane 地址与跨 lane 解包：缩放字节可忽略不等于缩放路径便宜。优化全程有逐位等价核查、失败实验与能量拆分，数字可复核，方法可迁移到其他带块缩放的 kernel。</p>
+<h2>核心结论</h2>
+<ul>
+<li>wgrad 归约参差：dW[g] 对路由到 g 的 token 求和，专家起点只 32 对齐，矩阵指令一次吃 128 token；真实路由最忙专家为均值 1.2–1.7 倍，可为零。</li>
+<li>起点 Triton 161 TFLOP/s，BF16 约 900；屋顶线转折 625 FLOP/字节，16B 形状可搬约 2.4 倍最小流量。</li>
+<li>四 wave 时 256×256 块累加器恰装进每 lane 256 个 AGPR，最终用 468/512 寄存器无溢出；缩放 lane 布局用独热探针测出，百万随机元素逐位核对。</li>
+<li>永不重启流水线加四 wave 到 876 TFLOP/s；协作取缩放（lane L 取第 L 行加 ds_bpermute）把缩放地址 1,024 降到 128，升到 1,369；交错回填再加 7% 到 1,461。</li>
+<li>参差窗口向下对齐、向外延长、双缩放设 0x00 掩多余 token，NaN 填充须预清；参差抽样 1,387 TFLOP/s，仅比等长低 5%。</li>
+<li>最长窗口先行加 15% 到 1,598（块数 1,024 以上关排序）；寄存器内写 BF16 在 671B 加 17–27%；缩放预重排免解包，16B 从 1,866 升到 2,174。</li>
+<li>失败项：更深预取 0.33 倍、经向量寄存器暂存 0.59 倍、八 wave 0.87–0.95 倍、缓存复用模型近乎无增益。</li>
+<li>能量：671B 调用 8.10 J 对 BF16 的 16.7 J，约 46% 跟随操作数读；256×256 块每操作数字节 256 FLOP，2.5 PFLOP/s 需近 10 TB/s 片上交付。</li>
+<li>结果五用例 2,174–2,522 TFLOP/s、快 BF16 2.13–2.45 倍；边界偏移 32 token 后仍 2.16–2.44 倍，最大相对误差 0.39%。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>地址账</h3>
+<p>每 wave 每 K 步数据与缩放各 1,024 个 lane 地址，缩放每次加载只有 16 个不同地址。改行分配后四次八字节加载覆盖两步两操作数，地址降到八分之一。</p>
+<h3>掩码正确性</h3>
+<p>只掩一侧缩放会留末位误差，双侧 0x00 给 2⁻²⁵⁴ 下溢为零；但 NaN 乘零仍 NaN，填充数据与缩放必须启动前清零并加界。</p>
+<h2>局限</h2>
+<ul>
+<li>合成路由加预量化输入，计时不含量化；真实训练端到端收益未测。</li>
+<li>缩放路径瓶颈未单独隔离，地址减少与加载减少的贡献未拆分。</li>
+<li>能量拆分基于剥离版估计，相互作用项归属不确定。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>先数一个 wave 发出的请求地址，再看字节数；重复地址与解包是隐藏成本。</li>
+<li>参差归约用窗口外扩加掩码保持同一循环，避免为边界重构流水线。</li>
+<li>失败实验留档重测，优化项存在先后依赖。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
