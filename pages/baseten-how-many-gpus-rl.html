@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.350 Baseten算RL要多少GPU:同步536张B200,异步224张省58% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.350 Baseten算RL要多少GPU:同步536张B200,异步224张省58%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/philipkiely/status/2135496950720151732">https://x.com/philipkiely/status/2135496950720151732</a></div>
+<h1>No.350 Baseten算RL要多少GPU:同步536张B200,异步224张省58%</h1>
+<ul>
+<li>原文链接：https://x.com/philipkiely/status/2135496950720151732</li>
+<li>收藏日期：2026-12-24</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程、并行策略（推理）</li>
+<li>一句话要点：同步 RL 把每条 rollout 锁进十分钟时限，解码占 536 颗 B200 中的 416 颗；异步 RL 改看总吞吐，接受跨约四版策略的离策略信号，总数降到 224 颗，省 58%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>RL 机队定规模常被当成训练算力问题，这套粗算把训练器、预填充、解码三部分分开算，指出真正的瓶颈是解码时限而非训练吞吐。假设全部明示（GLM 5.3、200K token、4:1 输入输出比、64 任务乘 16 rollout、10 分钟步时长、B200），每一步算术可复核，换自家数字即可复用。</p>
+<h2>核心结论</h2>
+<ul>
+<li>机队规模由模型规模、任务复杂度、步时长、批大小四因素决定；总成本等于 GPU 数乘运行时长，全量微调数千步，研究者先看约五十步判断方向。</li>
+<li>rollout 跨训练器、编排器、推理、沙盒四层循环；工具调用经编排器往返，沙盒只收单个调用、推理只收响应，harness 检查双向数据，防范奖励作弊。</li>
+<li>训练器：每芯片约 4000 tok/s，1024 条乘 200K token 除以 600 秒得约 341.3K tok/s，需约 85.3 颗，按节点取 88 颗（11 节点，实际 12 至 13 节点留余量）；显存口径 750B 参数乘 16 字节约 12 TB，除以 180 GB 约 67 颗，吞吐估算覆盖显存。</li>
+<li>预填充：每芯片约 10000 tok/s（RL 掌握 KV 缓存与路由信息，命中率接近完美），163.84M 输入 token 需约 27.3 颗，取 32 颗，分离部署下占比小。</li>
+<li>解码：沙盒 100 次调用乘 5 秒占 500 秒，只剩 100 秒跑 40K 输出 token，需 400 tok/s；该速度下每芯片约 165 tok/s，需约 413.7 颗，取 416 颗。同步总计 536 颗。</li>
+<li>异步 RL：看总吞吐不看单条延迟，更多更慢的 rollout 在飞，代价是离策略学习，推理经快速增量权重同步拿新权重，信号跨多版策略仍有用。</li>
+<li>异步数字：每条解码速度约 400 tok/s 降到约 25 tok/s，每芯片吞吐约 165 tok/s 升到约 700 tok/s，解码芯片 416 降到 104，总数 536 降到 224，省 58%，算力节省约 60%。</li>
+<li>中位 rollout 跨约四版策略、约 35 分钟，在飞数量近四倍，每步仍交付一千条；真实长尾 rollout 不拖批次，数千步可接受相当程度离策略学习。</li>
+<li>平台组件：训练作业、托管 rollout（多云推理、XOR 增量权重同步 50 至 1000 倍压缩、BDN 策略更新、SGLang 自定义架构）、沙盒（约 25 毫秒恢复）、环境网络。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>解码为何占大头</h3>
+<p>不是解码本身算力大，而是时限把部署调向低延迟：沙盒吃掉六分之五时间后，解码要在 100 秒内输出 40K token，每芯片吞吐被压到约 165 tok/s。本应以吞吐优先的批处理作业，被同步范式逼成昂贵 token。</p>
+<h3>异步的取舍点</h3>
+<p>节省来自每芯片吞吐四倍多的提升，代价是信号跨策略。判断标准是质量对离策略程度的容忍度：跨约四版策略、数千步运行下不损失质量，节省才成立；长尾不拖批次是 P50 建模之外的额外收益。</p>
+<h2>局限</h2>
+<ul>
+<li>全部为数量级粗算，吞吐数字（4000、10000、165、700 tok/s）均为假设，须用小规模实验与推理基准实测替换。</li>
+<li>显存估算未计激活余量与 CPU 卸载优化；节点余量只给了经验值。</li>
+<li>离策略质量影响只给了定性结论，无跨策略版数与质量的量化曲线。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>机队估算顺序：先按 token 总量与步时长算吞吐，再用显存口径复核，最后单独算解码时限约束。</li>
+<li>沙盒时间先扣除再算解码速度，工具调用耗时决定解码预算。</li>
+<li>同步与异步对照表四行（单条速度、每芯片吞吐、解码芯片、总数）可直接套自家数字比较。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
