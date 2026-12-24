@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.351 Together多集群微调:数据平面一处注册,每种负载独占集群按队列伸缩GPU · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.351 Together多集群微调:数据平面一处注册,每种负载独占集群按队列伸缩GPU</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.together.ai/blog/multi-cluster-fine-tuning">https://www.together.ai/blog/multi-cluster-fine-tuning</a></div>
+<h1>No.351 Together多集群微调:数据平面一处注册,每种负载独占集群按队列伸缩GPU</h1>
+<ul>
+<li>原文链接：https://www.together.ai/blog/multi-cluster-fine-tuning</li>
+<li>收藏日期：2026-12-24</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程、并行策略（训练）</li>
+<li>一句话要点：多节点训练依赖单个数据中心内的 InfiniBand，微调服务从第一天起就是多集群的；把数据平面做成一条注册表记录即可部署后，每种负载独占集群才付得起，GPU 按队列里未放置的作业伸缩。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>多集群常被当成规模变大后才要处理的问题，这套做法指出它由硬件形状决定：数据中心内有 InfiniBand、数据中心间没有，容量不可互换。由此推出的工程顺序可复用：先把数据平面做成可移植、声明式接入，再谈每种负载独占集群，最后让 GPU 成为唯一伸缩的部分。</p>
+<h2>核心结论</h2>
+<ul>
+<li>容量不可互换：需要十六个节点全速互通的作业必须在同一栋建筑里凑齐，微调、定制训练、推理 API 从一开始就是多集群的。</li>
+<li>GPU 是最贵的部分，目标是只持有正在用的、其余尽快归还，而不是单纯够用。</li>
+<li>数据平面组件：Flyte 数据平面、Volcano gang 调度、Kubeflow 训练算子、pod 模板、空闲汇报 agent、模型缓存协调器、清理守护进程；控制平面在别处与所有数据平面对话。</li>
+<li>接入集群是一条注册表记录，渲染成带组件标签的 ArgoCD 集群 secret；约三十个组件各为 ApplicationSet，只装在选择启用的集群上，开关即布尔值。</li>
+<li>values 分三层：chart 默认、环境、集群差异；差异主要是 pod 模板形状与节点亲和性。</li>
+<li>信息流向：集群 agent 上报，注册表是唯一声明处，控制平面配置由注册表生成，新增集群不改代码、不发版。</li>
+<li>扩容两条路：多负载共享大集群省硬件但永远管干扰；每种负载独占集群消除干扰且可按作业定形，代价是集群多，靠数据平面近乎零成本拉起才付得起。</li>
+<li>集群有状态，调整大小保留算子、缓存权重、容器层、注册与存储接线，只让 GPU 来去。</li>
+<li>扩缩信号来自队列未放置作业，不来自利用率；闲置余量默认为零。</li>
+<li>供给约十分钟，对四小时到几天的微调运行只占百分之几且只付一次；实时推理流量接受不了十分钟冷启动，缩容到零先是负载属性。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>注册表驱动接入</h3>
+<p>第二个集群的形状永远和第一个不同，手工搭建的差异会住进人脑。注册表加 ApplicationSet 把差异收进文件：组件按标签自装，values 只写差异，控制平面配置自动生成，机队增长不被发版节奏卡住。</p>
+<h3>独占集群的前提</h3>
+<p>每种负载独占集群的账单是整套栈要在每个集群装、注册、监控、升级。数据平面拉起成本接近零时这笔账才成立，两个选择互相绑定。</p>
+<h2>局限</h2>
+<ul>
+<li>无量化数据：未给集群数、接入耗时、利用率或成本数字，十分钟供给与百分之几为经验量级。</li>
+<li>未讨论跨集群故障、数据与权重分发成本、存储一致性。</li>
+<li>结论依赖长作业负载，短作业与实时服务不适用缩容到零。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>接入新集群做成一条声明式记录，组件按标签自装，控制平面配置由注册表生成。</li>
+<li>扩缩信号用未放置作业数而非利用率，闲置余量默认零。</li>
+<li>先压低数据平面拉起成本，再用每种负载独占集群消除干扰。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
