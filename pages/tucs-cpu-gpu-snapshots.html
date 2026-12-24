@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.349 TUCS统一CPU-GPU快照:初始化一次按需恢复,首token延迟最高降85% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.349 TUCS统一CPU-GPU快照:初始化一次按需恢复,首token延迟最高降85%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://radostin.io/files/Middleware-2026-Transparent-and-Unified-CPU-GPU-Snapshots-for-LLM-Inference-Platforms.pdf">https://radostin.io/files/Middleware-2026-Transparent-and-Unified-CPU-GPU-Snapshots-for-LLM-Inference-Platforms.pdf</a></div>
+<h1>No.349 TUCS统一CPU-GPU快照:初始化一次按需恢复,首token延迟最高降85%</h1>
+<ul>
+<li>原文链接：https://radostin.io/files/Middleware-2026-Transparent-and-Unified-CPU-GPU-Snapshots-for-LLM-Inference-Platforms.pdf</li>
+<li>收藏日期：2026-12-24</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、推理可观测</li>
+<li>一句话要点：TUCS 把初始化完成的模型服务整体存成统一快照，覆盖 CPU、GPU、容器与文件系统状态，初始化一次、按需恢复多个副本；B200 上平均首 token 延迟降 55% 至 85%，排队延迟估算降 82%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>冷启动是推理扩容的实际瓶颈：生产轨迹里排队占首 token 延迟的 94% 至 100%，引擎初始化平均 1.0 至 14.7 分钟。这套方案把 Kubernetes 编排、容器运行时、CRIU 与 GPU 驱动四层状态收进一份一致快照，扩容从重复初始化变成状态恢复，并给出 B200 实测与生产轨迹代入估算两组数字。</p>
+<h2>核心结论</h2>
+<ul>
+<li>流量昼夜波动大：编程负载工作日白天每分钟输入 token 约 1500 万、周末约 200 万；两台 8×B200 节点、26 种模型配置的生产轨迹中，p95 首 token 延迟最高约 165 秒，标注尖峰排队占比约 100% 与 94% 至 99%。</li>
+<li>冷启动构成随模型而变：小模型以 Kubernetes 调度、容器运行时设置与 CUDA Graph 捕获为主，大模型模型加载约占七成；引擎初始化平均耗时 1.0 至 14.7 分钟，p95 最高约 40 分钟。</li>
+<li>快照内容五部分：CPU 与引擎状态、GPU 状态、模型权重、容器元数据、文件变更。初始化一次、检查点、按需恢复，同一快照跨部署恢复多个副本；无运行副本时 GPU 全部释放。</li>
+<li>TUCS 三层分工：Kubernetes 编排做 Pod 级检查点恢复并与调度、GPU 分配集成；容器运行时保存配置与文件系统状态并重建 Pod 环境；CRIU 管进程与内存状态，GPU 插件做驱动辅助检查点。接口为 PodCheckpoint 与 Pod.spec.restoreFrom。</li>
+<li>一致性抓取五步：锁定 CUDA、停止 GPU 线程、拷贝 GPU 状态到主机内存、CRIU 保存、持久化快照。CRIU 只短暂恢复 NVIDIA 驱动线程，应用保持暂停，CPU 与 GPU 状态不偏离。</li>
+<li>恢复五步：重建容器、映射 GPU、恢复 CPU 状态、拷回 GPU 状态、恢复执行。</li>
+<li>B200（192 GB）、SGLang、CRIU、本地存储实测：GPT-OSS-120B 约 9 分钟降到 90 秒以内（降 85%），Nemotron 3.5 Lightning 30B-A3B 约 5 分钟降到 44 秒以内（降 85%），Qwen3.6-35B-A3B 降 67%，Qwen3.8-27B 降 55%。</li>
+<li>排队估算：用实测恢复时间替换观测启动延迟，两次扩容合计 28 个请求，平均排队延迟 325.8 秒降到 57.5 秒，估算降 82%。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>为什么快照能消除冷启动</h3>
+<p>权重加载、引擎初始化、CUDA Graph 捕获每次扩容都重复且结果恒定。把初始化完成状态整体存下，恢复时直接带着引擎与 GPU 状态起步，省掉的正是这部分重复工作；模型越大、冷启动越长，收益越大。</p>
+<h3>一致性是核心难点</h3>
+<p>CPU 与 GPU 异步执行，抓取顺序决定快照是否自洽。锁定 CUDA 并停 GPU 线程后拷状态，CRIU 保存期间只短暂恢复驱动线程、应用保持暂停，避免抓取中途状态被改动。</p>
+<h2>局限</h2>
+<ul>
+<li>恢复延迟仍受快照加载速度限制，后续工作第一项即优化恢复与加载耗时。</li>
+<li>快照兼容性决定复用范围，跨部署复用需要提高兼容性。</li>
+<li>多节点 GPU 部署尚未评估，跨节点检查点与恢复需要协调。</li>
+<li>排队降幅为代入估算，非生产实测。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>扩容成本拆解方法：先量排队占比，再拆冷启动构成，确认重复且结果恒定的部分占比。</li>
+<li>状态捕获分层清单：编排层、容器层、进程内存层、GPU 驱动层，缺一层恢复就不完整。</li>
+<li>异步两侧一致性抓取顺序：锁定、停线程、拷贝、保存、持久化，应用全程暂停、只放行驱动线程。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
