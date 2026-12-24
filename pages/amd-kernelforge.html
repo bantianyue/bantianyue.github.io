@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.345 一个核给Agent磨48小时:KernelForge把测量与回滚收归框架,21个GLM算子平均快1.50倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.345 一个核给Agent磨48小时:KernelForge把测量与回滚收归框架,21个GLM算子平均快1.50倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://rocm.blogs.amd.com/software-tools-optimization/kernelforge/README.html">https://rocm.blogs.amd.com/software-tools-optimization/kernelforge/README.html</a></div>
+<h1>No.345 一个核给Agent磨48小时:KernelForge把测量与回滚收归框架,21个GLM算子平均快1.50倍</h1>
+<ul>
+<li>原文链接：https://rocm.blogs.amd.com/software-tools-optimization/kernelforge/README.html</li>
+<li>收藏日期：2026-12-24</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、并行策略（推理）</li>
+<li>一句话要点：KernelForge 把测量、版本控制、记忆与时间预算从 Agent 收归代码框架，Agent 只提方案改代码；GLM 5.2 的 21 个 GEMM 与 MoE 算子各跑 48 小时战役，相对 AITER 生产实现平均加速 1.50 倍、最高 2.54 倍，273 个形状中 238 个更快。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>这是 Agent 优化 Kernel 的完整工程标本：长时优化的四个失效模式（reward hacking、上下文不持久、token 成本增长、搜索停滞）逐一对应框架级对策，且有 21 个真实算子 48 小时的实测结果。测量面保护、确定性停滞判定与 Agent 接力三件套可直接借鉴到任何长时 Agent 任务。</p>
+<h2>核心结论</h2>
+<ul>
+<li>职责划分：Agent 提出并实现优化；测量面、官方基准、KEEP/REVERT 决策、git、记忆与墙钟预算归框架。改测量方式会被 hook 拒绝或被快照与哈希检出，决策只认框架自己的测量，不认 Agent 自报数字。</li>
+<li>四道完整性检查：工具调用前 hook 拦截写测量面（含解析 python -c 与 heredoc）、会话前后工作区快照比对、会话结束受保护文件哈希比对、测量前驱动摘要校验。每个计分 case 必须报告 case_ms，缺失或集合不一致即失败，堵住跳慢 case 抬分。</li>
+<li>分数定义：原始基线在战役开始测一次后不变，分数为各 case 基线时间与候选时间之比的等权平均；SNR 阈值与驱动摘要写入不可变配置；KEEP commit 由框架创建。</li>
+<li>上下文四层：第 1 层 prompt 有界视图（长度上限不随战役增长），第 2 层磁盘完整记录按需读，第 3 层控制状态只给框架，第 4 层跨战役经验库。lesson 只记事实与条件，不给全局结论，负结果不提前剪枝。</li>
+<li>Token 效率：prompt 放视图不放全文，知识卡给指针，Analysis 按 commit 复用；不变内容进缓存前缀，恢复会话不改工具定义（只读靠 hook 而非删工具），同轮 lane 共享一份带断点的本轮上下文，第一条 lane 写缓存其余读。</li>
+<li>搜索建模六要素：状态（commit）、动作（计划约束下的改动，测量面在动作空间外）、评估（框架正确性加三次基准）、接受（KEEP 单调不降）、记忆（档案与 lesson）、预算（墙钟逐轮分配）。热启动旧解先在本机重测，通过 KEEP 检验的最高者才作起点。</li>
+<li>停滞四级响应：会话内重试、EXPLOIT 切 DIVERSIFY、只读 Supervisor 定方向（可推翻主观判断不可推翻实测事实）、全部角色换提供方接力；停滞计数为连续非 KEEP 次数，升级前先测完队列中未测候选。</li>
+<li>实测：21 个算子（17 个 BF16 GEMM、4 个 MXFP4 融合 MoE），每算子 13 个形状（批大小 1 到 4096），Claude Code 加 Opus 5、FlyDSL 重写、每场 48 小时。平均加速比全部高于 1 倍，总体 1.50 倍，最高 2.54 倍；238/273 个形状快于 AITER。</li>
+<li>短板：批大小 4096 时几何平均 1.01 倍，快于 AITER 的只剩 11/21；e257_i128 在批大小 32 及以上的 8 个形状慢于 AITER（0.75 到 0.92 倍），靠小批形状把平均拉过 1 倍。</li>
+<li>过程模式：大收益集中在少数结构改动（split-K 收尾加宽 wave、协作归约、哨兵轮询优化、MFMA 阶段核），中间累积许多小 KEEP；e257_i128 从 0.21 倍爬到 1.28 倍用了 70 次迭代。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>每轮五阶段</h3>
+<p>分析（证据包加专家分角度）、计划（编排器拆至多 3 条 lane，Plan Critic 审查）、实现（各 lane 并行推理轮流用 GPU，gate 不过打回）、测量与决策（框架排队测候选，KEEP 提交 REVERT 回滚）、记录（原会话只读恢复写 lesson）。预算紧张时框架减 lane 或不开新轮。</p>
+<h3>经验库热启动</h3>
+<p>不盲信库内排名：同核旧解逐个在本机应用重测，通过正确性与 KEEP 检验且实测最高者作首个现任版本，无一通过则只作 prompt 参考；基线不变，结束时现任版本与 lesson 写回。</p>
+<h3>探索与利用</h3>
+<p>默认 EXPLOIT 提交第一个正确且更快的候选；lane 按改动落点拆分并行探索；连续空 diff、无改进或累积收益低于阈值时切 DIVERSIFY 全专家跨 case 找新机制，产出计划后回 EXPLOIT 停留多次迭代；不提前剪枝。</p>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
