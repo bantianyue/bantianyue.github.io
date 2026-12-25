@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.354 激活84-97%是零就不读权重:vLLM按行跳过Ergo专家GEMM2,解码最高快16% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.354 激活84-97%是零就不读权重:vLLM按行跳过Ergo专家GEMM2,解码最高快16%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://vllm.ai/blog/2026-12-22-ergo-activation-sparsity">https://vllm.ai/blog/2026-12-22-ergo-activation-sparsity</a></div>
+<h1>No.354 激活84-97%是零就不读权重:vLLM按行跳过Ergo专家GEMM2,解码最高快16%</h1>
+<ul>
+<li>原文链接：https://vllm.ai/blog/2026-12-22-ergo-activation-sparsity</li>
+<li>收藏日期：2026-12-25</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化、MoE 架构</li>
+<li>一句话要点：Ergo 用 ReLU² 使路由专家 GEMM2 输入 84%–97% 精确为零，vLLM 以 gathered GEMM 按行跳过 MXFP4 专家权重，AgentX 解码每用户快 7%–10%、随机提示最高 16%，H200 稀疏 GEMM2 快 1.7–2.1 倍。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>激活稀疏通常要阈值调优或微调，Ergo 训练时选定 ReLU² 使稀疏成为结构自带属性。价值在完整链条：稀疏量化（零比例与可跳行比例的并集效应）、MXFP4 缩放组与按行跳过的冲突、Hopper 与 Blackwell 两代硬件的不同解法、以及字节数与张量核行数谁决定胜负的反直觉结论。</p>
+<h2>核心结论</h2>
+<ul>
+<li>模型：1.1T 参数 MoE，每 token 路由 8/256 路由专家加 1 共享专家，激活约 55B；专家内 GEMM1、ReLU²、GEMM2，路由专家 MXFP4、共享专家 BF16。</li>
+<li>稀疏量化：TP8/EP8、GSM8K、32 解码步、批 1–128；批 16 时 GEMM2 输入 84%–97% 为零（早层最稀疏，负载影响至多六个百分点），可跳过 76%–97% 的 W2 行；16 条路由合起来只需 67% 行。批 128 时每路由专家平均 4 token，第 32 层仍可跳 59%，共享专家仅 7%，故共享专家保持稠密。</li>
+<li>端到端：两台 8×B200（一预填充一解码）AgentX，4–32 并发会话每用户解码快 7%–10% 且总吞吐相近，16 会话 295→325 tok/s/用户；随机提示最高快 16%。默认每步超 64 token（含草稿）切回稠密，96–128 并发时稠密反超。</li>
+<li>组粒度陷阱：MXFP4 每 32 通道一缩放因子，第 32 层典型路由 15% 通道活跃却散布 127/128 组，整组加载读入 99% 的 W2，必须按行跳过。</li>
+<li>gathered GEMM：打包至少一个 token 活跃的激活列，gather 对应 W2 行，缩短归约维度不改变乘积。</li>
+<li>Hopper：prep 核逐专家建活跃通道列表并施加 ReLU² 以 BF16 打包；W2 预转置使每通道一行连续；GEMM gather 行入共享内存，寄存器内 4 位转 BF16 并施加原始组缩放；同寄存器两权重同缩放故同组行成对打包，落单行重复索引且激活置零。GEMM2 内存受限，FP8 激活不省权重流量预计收益小。</li>
+<li>Blackwell：张量核原生块缩放，默认 MXFP4 权重加 MXFP8 激活；加载时 W2 上转 FP8 E4M3 并重缩放为每输出通道单缩放，任意 32 行可打包成一块；每步打包活跃通道并逐 token 计算块缩放，FP32 累加。63 层中 61 层转换无损，另两层约 1.7×10⁻⁵% 权重舍入，相对 L2 误差 2.4×10⁻⁸，精度无统计显著差异。</li>
+<li>融合位置决定成败：runner 外运行稀疏 GEMM2 使 GB200 解码慢 10%–13%（重排、量化、合并的额外启动吃掉收益）；在 FlashInfer 融合 TRT-LLM runner 内 GEMM1 后加钩子、同流运行，B300 整个 MoE 阶段快 1.12–1.30 倍。</li>
+<li>微基准：第 8 层 32 步冷 L2 重放，H200 稀疏 GEMM2 比 Humming W4A8 快 1.7–2.1 倍、比 Marlin W4A16 快 2.1–2.9 倍；B300 全融合 MoE 管线比 TRT-LLM 快 1.24–1.30 倍。</li>
+<li>Roofline：各批大小 GEMM2 均带宽受限；H200 稀疏核最好用上新上限约三分之一（稠密近三分之二），B300 批 16 起与稠密同样接近上限，但 8 位行字节翻倍使上限抬升更少。</li>
+<li>8 位胜 4 位：批 16 时 8 位行读 82 MB 对 4 位行 45 MB，却 18.7 微秒对 25 微秒；4 位核须加宽权重布局、处理行数近稠密，张量核忙碌约 2%；8 位核直接复制行并跨组打包，喂张量核约 10000 行对约 33000 行，读取量远低于稠密 146 MB。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>稀疏的并集效应</h3>
+<p>单 token 零比例不等于可跳比例：多 token 同专家时行须对全部 token 为零才可跳。路由稀疏性（256 选 8）使每专家 token 数保持低位，是并集仍稀疏的前提；共享专家看到全部 token，故不可跳。</p>
+<h3>缩放因子是真正的设计约束</h3>
+<p>按行跳过与块缩放格式天然冲突。Hopper 用软件反量化吸收每行缩放，Blackwell 用一次性重编码把缩放统一到列。两条路线本质都是把缩放处理移出张量核的块约束。</p>
+<h3>字节数不等于时间</h3>
+<p>4 位行读字节最少却最慢：决定时间的是喂给张量核的行数与布局转换成本。稀疏核优化目标应是张量核有效行数，而非单纯流量。</p>
+<h3>适用窗口</h3>
+<p>中等解码批大小、读权重占主导时收益最大；大步切回稠密。实验路径默认关闭，ROCm 移植与 Mistral 5 适配为后续方向。</p>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
