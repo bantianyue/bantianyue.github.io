@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.355 HBM到主机内存再到共享存储三层KV加前缀感知路由,256k下TTFT最高降91.4% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.355 HBM到主机内存再到共享存储三层KV加前缀感知路由,256k下TTFT最高降91.4%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://llm-d.ai/blog/scaling-256k-tpu-tiered-kv-cache-on-llm-d">https://llm-d.ai/blog/scaling-256k-tpu-tiered-kv-cache-on-llm-d</a></div>
+<h1>No.355 HBM到主机内存再到共享存储三层KV加前缀感知路由,256k下TTFT最高降91.4%</h1>
+<ul>
+<li>原文链接：https://llm-d.ai/blog/scaling-256k-tpu-tiered-kv-cache-on-llm-d</li>
+<li>收藏日期：2026-12-25</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、KVCache</li>
+<li>一句话要点：llm-d 近似前缀感知路由配 TPU HBM、固定主机 DRAM、共享 POSIX 存储三层 KV 层次，256k 编码轨迹上中位 TTFT 最高降 91.4%（11.6 倍），输入吞吐 1.66 倍，总命中率升至 86.7%–91.4%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>多轮 Agent 负载连续轮次共享 80%–95% 前缀，前缀缓存从单机优化变成集群系统问题。这篇把路由与分层两个杠杆的贡献拆开量化：路由先把命中率拉到七八成，共享存储层再补跨副本与容量悬崖。数据面细节（直接 DMA、块流水线、零拷贝主机池）可对照 Mooncake/LMCache 类设计。</p>
+<h2>核心结论</h2>
+<ul>
+<li>架构：Envoy 数据面加 llm-d Router（EPP）经 ext_proc 做前缀与负载打分；vLLM TPU 连接器管三层卸载；共享 POSIX 存储（如 Managed Lustre）作第三层。组件全为上游开源：Gateway API Inference Extension、LeaderWorkerSet、vllm-torchtpu、KVConnectorBase_V1。</li>
+<li>两条栈：vllm-torchtpu 加 TPU Sync（llm-d 1.0 默认）做完整三层；tpu-inference（JAX）做两层本地卸载。</li>
+<li>控制/数据分离：每引擎核心一个 KVCacheStore 管哈希到槽位目录、LRU、pin 与后端；逐 rank KVCacheManager 把 KV 张量解包为 PJRT 设备缓冲移动字节。未命中时探测 Lustre 分片、RPC 通知 worker、O_DIRECT 流式传输。</li>
+<li>数据面优化：直接 PJRT DMA 零 HBM 暂存（空闲 HBM 全给活跃 token）；块流水线重叠 PCIe 与存储 I/O；单预映射主机池兼 DMA 目标、I/O 缓冲与本地缓存；元数据缓存与快速失败探测；逐 rank 独立分片流；向量 I/O 绕页缓存加临时文件原子重命名。</li>
+<li>基准配置：Qwen3.5-397B-A17B-FP8、262144 上下文、FP8 KV、AgentX 256k 轨迹；2 副本 GKE tpu7x、8 芯片 16 TensorCore、DP=8 TP=1 EP=8、块 768、max-num-seqs=8；路由前缀打分对 token 负载打分权重 2:1。</li>
+<li>容量：HBM 每 DP 核心约 29 GiB、双副本约 458 GiB（28.8M token）；主机 DRAM 每引擎 40 GiB、双副本 640 GiB（40.2M token）；Lustre c32 约 283 GiB、c64–c128 约 916–957 GiB。</li>
+<li>路由贡献：总命中率轮询 31.6%/25.2%/11.1%（c32/64/128）升到 72.8%/71.6%/81.8%；c32–64 P50 TTFT 降 80.2%–83.9%、ITL 降 12.5%–15.6%；吞吐优势 1.16 倍（c32）到 1.49 倍（c128）。</li>
+<li>第三层贡献：HBM 外命中 0.8%/3.2%/7.3% 升到 18.1%/17.8%/21.1%，总命中率 91.4%/88.7%/86.7%；c64 P50 TTFT 比仅路由快 1.9 倍、比轮询降 91.4%（11.6 倍），ITL 节省加深到 28.5%；c128 吞吐 1.66 倍（比仅路由加 11%）。</li>
+<li>饱和点：c128 时 16 引擎批上限使调度排队主导 TTFT，相对收益收窄到 29%–33%，吞吐仍 1.49–1.66 倍。</li>
+<li>JAX 路线：tpu-inference 主机 DRAM 卸载在单主机 Qwen3-32B 与多主机 Qwen3-Coder-480B 基准中平均 TTFT 降约 50%、吞吐加 9%–13%。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>路由与分层是两个独立杠杆</h3>
+<p>路由解决请求落点与已有前缀的匹配，分层解决前缀的保留容量与共享范围。只做分层不做路由，命中仍被轮询打散；只做路由不做第三层，跨副本与重启即冷。</p>
+<h3>第三层的价值在尾部场景</h3>
+<p>突发并发溢出、副本扩容、Spot 抢占后预热，这些低频高代价场景正是共享存储层的回报所在；常态命中仍由 HBM 与主机 DRAM 以本地速度服务。</p>
+<h3>命中率见顶后瓶颈转移</h3>
+<p>约 90% 命中率下 TTFT 由调度排队决定，继续扩缓存层收益递减，引擎数与批上限成为下一优化对象。</p>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
