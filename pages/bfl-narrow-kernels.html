@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.356 按芯片与形状写窄核:Agent几小时交付一个,GEMM尾声融合与通信计算重叠,B200 FP8最高1.7倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.356 按芯片与形状写窄核:Agent几小时交付一个,GEMM尾声融合与通信计算重叠,B200 FP8最高1.7倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://bfl.ai/research/narrow-kernels">https://bfl.ai/research/narrow-kernels</a></div>
+<h1>No.356 按芯片与形状写窄核:Agent几小时交付一个,GEMM尾声融合与通信计算重叠,B200 FP8最高1.7倍</h1>
+<ul>
+<li>原文链接：https://bfl.ai/research/narrow-kernels</li>
+<li>收藏日期：2026-12-25</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、并行策略（推理）</li>
+<li>一句话要点：编码 Agent 为每种芯片、数据类型与形状区间各写一个窄核，补 GEMM 尾声融合、通信计算重叠与冷门操作三缺口，FLUX 完整模型 B200 几何平均快 1.43 倍、最高 1.7 倍，13273 个预编译变体压成 42 MB、预热 40 秒降到 2 秒。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>Agent 优化 Kernel 的生产级实证：不是单个核的演示，而是 13000 多个变体的目录化交付，含验证纪律、Agent 输入配方与品味边界。尾声融合、LoRA 沿 K 融合、双 GEMM 加 all-reduce 的 join 核，三个案例都是可迁移的融合模式。</p>
+<h2>核心结论</h2>
+<ul>
+<li>目标与缺口：每操作每芯片每形状达 SOL（张量核/SM/带宽 90% 以上饱和）加最小启动编译时间；torch.compile 加核库剩三缺口：GEMM 尾声融合、所用签名的通信计算重叠、冷门操作优化；且编译慢。</li>
+<li>GEMM 图景：输出 tile 沿 K 行走、FP32 累加器驻片、尾声写出；Hopper/Blackwell 加载与乘法异步，尾声藏在乘法之下；K 大隐藏多，M 小需小 tile，共享最佳划分的 M 范围为 M 带。</li>
+<li>QKV 融合：QKV 投影加 RMSNorm 加 RoPE 加 FP8 cast，归一化覆盖一头装进 tile；B200 比只跑三 GEMM 快 1.16–1.28 倍且尾声零增时，H200 持平；一次启动、张量管线 91% 忙碌对 80%；读三独立权重无可测成本，checkpoint schema 不变。</li>
+<li>LoRA 融合：沿 K 把 [x, xA] 与 [W; B] 堆叠成一个 GEMM，b=(xA)B 永不存在；基础 FP8/NVFP4 与 LoRA BF16 同 tile 累加，只切换张量核指令与 TMA 指针，适配器指针交换热插拔；开销实测 5.0% 对理论 4.2%，计入 xA 后 FP8 快 1.19 倍、NVFP4 快 1.34 倍；折进 NVFP4 权重误差 126% 对融合 2.4%。</li>
+<li>join 核：TP 下 FP8 使 all-reduce 份额变大，纯 torch FP8 模型 TP1→TP8 效率 59%–77%；双 GEMM（不同 K）加 all-reduce 加门控残差融合，tile 完成即经 NVLink 归约；强扩展效率 H200 90%、B200 72%，编译版 40%/38%；耗时为最长臂 97%–120%，编译版最高 239%；B200 上限由 all-reduce 本身决定。</li>
+<li>长尾：邻域注意力小因果三维窗口头维 64，B200 比 NATTEN 快约 6 倍、比调优 FlexAttention 快约 3 倍，仍非 SOL（掩码/softmax/数据移动主导）；上采样加 3×3 卷积融合快 2.8–4.8 倍；头维 512 注意力快 4.3–10 倍（对 eager）、1.4–2.4 倍（对最快编译版）；音频 VAE 解码头快 2.9–4.7 倍。</li>
+<li>目录规模：13273 个变体（B200 9342、H200 3931），通信融合占 B200 的 68%；只在运行时传参更慢时保留特化；全预编译，缺 13 个变体预热加约 17 秒；42 MB wheel、懒加载。子集专用技术如低 K 预取 RoPE 表削减核时间最高 25%。</li>
+<li>验证：Agent 永不触碰参考、检查与计时框架；相对 L2 与余弦对 FP64 oracle 或核库，NaN 预填与 canary 查漏写越界；与 eager 对同一 oracle 比较暴露两条 Hopper FP8 路线误差随 K 增长，提升累加器后进入正确舍入 7% 以内（成本时间 5%）；窄带案例人工读；生产层同种子同提示 PSNR/SSIM 加模型与人工评估定交付。</li>
+<li>Agent 配方六项：窄目标（一个核一数据类型一形状区间）、锁定时钟 profiler 指标、按需 GPU 加 ncu、好算法示例（CUTLASS/QuACK/FA4/FlashInfer 加 ISA）、CuTe DSL、共享怪癖 Markdown 笔记；齐全时数小时交付一个核。</li>
+<li>品味边界：融合选择靠人，如 rowwise FP8 量化需整行会毁调度自由而被否；cuBLAS 已达标的普通 BF16 GEMM 继续用，不重复造轮子。</li>
+<li>角色转变：想法以可读概念验证传播，Agent 移植到全部芯片形状（VC attention 指数 cast 一天内纳入）；库与编译器转为提供好想法与 PTX 第一版；维护全工作负载 GPU 操作清单决定 Agent 指向。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>特化成本结构被 Agent 改写</h3>
+<p>过去每形状一核的人工成本使库必须做通用签名；Agent 把单核成本压到数小时后，目录化特化加预编译成为默认，JIT 缺失成本反而成为要消除的对象。</p>
+<h3>融合判据是驻留与重叠</h3>
+<p>尾声融合赚 tile 驻留，join 核赚 tile 级流水重叠，LoRA 融合赚中间量不落 HBM。三者共同点：被消除的是往返与等待，不是 FLOPs。</p>
+<h3>验证面隔离是交付前提</h3>
+<p>参考、检查、计时与被测核分离，加 FP64 oracle 与模型层评估，防的是看似快却错与操纵基准两类已知失效。</p>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
