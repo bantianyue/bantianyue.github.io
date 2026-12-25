@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.353 美团LongCat GMoE分组专家:隐藏空间切组独立路由,69B训5T十三项全胜 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.353 美团LongCat GMoE分组专家:隐藏空间切组独立路由,69B训5T十三项全胜</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.alphaxiv.org/pdf/2611.36205">https://www.alphaxiv.org/pdf/2611.36205</a></div>
+<h1>No.353 美团LongCat GMoE分组专家:隐藏空间切组独立路由,69B训5T十三项全胜</h1>
+<ul>
+<li>原文链接：https://www.alphaxiv.org/pdf/2611.36205</li>
+<li>收藏日期：2026-12-25</li>
+<li>星级：4⭐</li>
+<li>主题：MoE 架构</li>
+<li>标签：MoE 架构、并行策略（训练）、训练核心流程</li>
+<li>一句话要点：GMoE 把隐藏空间切成 G 个子空间、每组独立路由独立专家池，路由专家 FLOPs 不变而组合空间扩大；训练对齐参数化与负载均衡校准使细粒度配方零调参复用，69B 训 5T token 十三项基准全胜细粒度基线，组本地放置使 NVLink 流量降 84.5%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>细粒度 MoE 切中间维已是主流，分组切隐藏空间是正交新维度。价值在三处齐全：架构与训练动力学推导（尺度对齐、梯度校准）、稀疏扩展幂律与 69B 大规模验证、专家并行与组布局对齐的系统收益。数字与机制可直接对照自家 MoE 配方评估。</p>
+<h2>核心结论</h2>
+<ul>
+<li>架构：Wproj 投影加内部 RMSNorm 后切 G 个子空间（宽 d/G），每组独立 softmax 路由器、细粒度专家池与无辅助损失偏置；全层 GN′ 专家、每 token 激活 Gk′，路由专家 FLOPs 与未分组严格相同，额外只有输入与合并两层投影。</li>
+<li>训练对齐三件套：内部 RMSNorm 稳输入尺度；√G 前向缩放补扇入缩小（初始化与学习率保持基线，同时补偿更新尺度，只放大初始化不够）；Wmerge 方差 1/d 初始化保持合并后方差。</li>
+<li>负载均衡校准：语言模型梯度到每组路由器衰减 1/√G，辅助均衡梯度不变，相对强度放大 √G；辅助系数除以 √G 恢复梯度比。无辅助损失偏置更新率不缩放。</li>
+<li>稀疏扩展：五档稀疏度验证损失全低，绝对降 0.025 到 0.031 nats；幂律拟合基线 3.152s^-0.017、GMoE 3.121s^-0.017，细粒度需约 1.79 倍稀疏比追平。</li>
+<li>69B 结果：总参数 69B、激活 3.8B、G=4、5T token，十三项全胜细粒度基线（GPQA-Diamond +5.62、HellaSwag +5.50、GSM8K +5.46）；约 1.4T 处十三项胜 LatentMoE 十项。</li>
+<li>机制几何：组输入跨组 CKA 0.816（重叠视图），路由权重 0.365（分化），组输出 0.092（互补残差更新）。同粒度受控对比（同为 512 专家激活 24）仍胜，收益超出更细粒度。</li>
+<li>系统：EP=G 组本地放置，分发合并全本地，跨 rank 只剩固定量布局转换；八卡模块时间降 19.0%、NVLink 发送量降 84.5%，代价每卡两倍专家参数。FP8 融合 kernel 加静态缓冲使四卡模块加速 4.11 倍，八卡端到端步时加速 1.79 倍。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>分组路由架构</h3>
+<p>每 token 经过全部 G 组，组内独立选专家，组输出拼接经 Wmerge 写回残差流并与共享专家相加。稀疏比 s=N′/k′ 不变，与细粒度在同一标尺比较。</p>
+<h3>尺度对齐推导</h3>
+<p>扇入 d 到 d/G 使预激活 RMS 降 G^-1/2，前向 √G 恢复步零尺度；直接更新比 G^(1/2-α)、α∈[1/2,1]，优于只放大初始化的 G^-α。合并投影方差保持使路由贡献尺度不变。</p>
+<h3>梯度校准推导</h3>
+<p>语言模型梯度内积维度缩到 d/G，标准差衰减 1/√G；辅助梯度因 logits 尺度已恢复而不变。系数 γ 除以 √G，G=8 时由 10^-3 校准到 3×10^-4。</p>
+<h3>组数选择</h3>
+<p>最优组数随宽度上移，增益在中等组数后递减，窄模型继续分组抬高损失；相对 FP8 利用率随组数下降。69B 取 G=4 平衡质量与本地效率。</p>
+<h2>局限</h2>
+<ul>
+<li>组本地放置每卡存两倍专家参数，显存代价随组数与专家池规模放大，EP=G 把并行度绑在组数上，更大 EP 需组内再分片并回到变长通信。</li>
+<li>69B 中 N-gram 嵌入占约 46% 参数，结论向无此结构的骨干迁移需复核。</li>
+<li>与 LatentMoE 的对比只到约 1.4T token，5T 处相对位置未给出。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>新架构维度引入时先算尺度账：扇入、合并、梯度三处逐项对齐到基线，配方零调参迁移。</li>
+<li>辅助损失系数随结构改动按梯度比重新校准，不直接搬基线值。</li>
+<li>专家并行布局与路由结构对齐（整组放一卡），把变长通信换成固定量布局转换，用显存换确定性。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
