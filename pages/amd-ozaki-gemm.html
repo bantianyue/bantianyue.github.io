@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.357 Ozaki切分把FP32 GEMM拆到FP8/FP16/INT8矩阵核上重组,低精度拼高精度机制完整 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.357 Ozaki切分把FP32 GEMM拆到FP8/FP16/INT8矩阵核上重组,低精度拼高精度机制完整</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://rocm.blogs.amd.com/software-tools-optimization/ozaki-gemm/README.html">https://rocm.blogs.amd.com/software-tools-optimization/ozaki-gemm/README.html</a></div>
+<h1>No.357 Ozaki切分把FP32 GEMM拆到FP8/FP16/INT8矩阵核上重组,低精度拼高精度机制完整</h1>
+<ul>
+<li>原文链接：https://rocm.blogs.amd.com/software-tools-optimization/ozaki-gemm/README.html</li>
+<li>收藏日期：2026-12-25</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、低精度量化</li>
+<li>一句话要点：RDNA 3/4 无 FP32 矩阵指令，Ozaki I 尾数切片与 Ozaki II 整数模余数加 CRT 把 FP32 GEMM 拆到低精度矩阵核重组；三 BF16 切片误差 2.7e-8 低于原生 8.1e-8，融合 BF16x6 在 1024³ 超过 hipBLASLt 参考。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>低精度拼高精度是 FP64 模拟与无 FP32 指令硬件的共同路线。这篇在同一内层 GEMM 核上对比两种分解、四种基底、两代 RDNA，给出基底选择判据（矩阵峰值除以所需 GEMM 数对原生吞吐）与误差来源分解，数字可直接用于评估自家模拟路径。</p>
+<h2>核心结论</h2>
+<ul>
+<li>两种形式：Ozaki I 切尾数为低精度切片、切片对乘积 FP32 累加，成本对切片数二次（S×S，三角形 S(S+1)/2）；Ozaki II 缩放到整数、对互素模数取余、INT8 GEMM 加 Garner/CRT 重构，成本对模数线性。FP64 需 Ozaki II 约 14–15 个模数，Ozaki I 约一打 FP8 切片 100 个以上 GEMM。</li>
+<li>硬件前提：RDNA WMMA 16×16×16 只接受 FP16/BF16/FP8/INT8，累加 FP32/INT32 更宽；无 FP32 矩阵指令，原生 FP32 走向量 ALU 作基线。</li>
+<li>基底差异：FP8 E4M3 动态范围小需逐行 2 的幂缩放；FP16 尾数宽切片少；BF16 同 FP32 指数范围无需缩放、截断切分、三切片覆盖全部 24 位尾数（BF16x9，三角形 BF16x6）；INT8 余数精确但骑 INT8 管线。</li>
+<li>融合 BF16 核：块加载时切分入 LDS、一次启动、无切片平面；双累加器分离 A₀B₀ 与其余乘积，误差 1.4e-6 恢复到 2.7e-8；tile 大 256×128 小 128×128，吞吐几何平均 12.8→14.5 TFLOPS。</li>
+<li>Ozaki II 细节：模数取 127/113/109/107/103/101/97/89，余数装 INT8，INT32 精确至 K 约 135000；内存每输出元素 4r 字节，先于 Ozaki I 触内存上限；误差只来自整数舍入，r=5–8 对应 10/13/17/20 整数位，每加模数误差除以 8–16。</li>
+<li>误差来源：原生 FP32 8.1e-8（1024³）；Ozaki I 受 FP32 累加与切片截断（FP16 乘积 22 位只留 2 位余量封顶两切片）；Ozaki II 求和精确。W7800 无配置胜原生，RX 9070 XT 上 BF16x9/x6 达 2.7e-8/2.8e-8 胜原生，代际差异疑 WMMA 内部求和舍入不同。</li>
+<li>RX 9070 XT 结果：raw FP8 152.1 TFLOPS（8192³）误差 5.4e-3；三角形 FP8 3×3 误差 4.3e-6、30.2 TFLOPS 唯一 8 位胜参考；三角形 FP16 2×2 误差 1.2e-7、31.9 TFLOPS 为参考 1.3 倍；融合 BF16x6 误差 2.8e-8、1024³ 18.3 TFLOPS 超参考后平坦约 19；Ozaki II r=8 误差 1.1e-7、20.4 TFLOPS。</li>
+<li>W7800 结果：参考仅 6.8 TFLOPS（8192³，约峰值 15%）；三角形 FP16 2×2 误差 5.1e-7、17.7 TFLOPS；融合 BF16x6 1024³ 9.6 TFLOPS 最快准确配置；Ozaki II 误差与 RDNA 4 相同。</li>
+<li>三角形集合：FP16 跳一乘积误差不变吞吐升 20%–31%；FP8 误差升四分之一到五分之二换吞吐升 15%–46%；BF16x6 零误差成本、融合核吞吐升 30%–38%。</li>
+<li>调优四改：大小双 tile、RDNA 3 不溢出 tile、tile 形状扫描（8 位 K 深度 128）、scratch 缓冲跨调用保留；调优器含 FP64 正确性抽查防快而错。</li>
+<li>限制：FP8 基底 Ozaki II、完整 FP64、缩放路径融合（融合 Ozaki II 为下一步）、CDNA MFMA 移植、K 须为 tile K 深度倍数。</li>
+</ul>
+<h2>分节要点</h2>
+<h3>基底判据</h3>
+<p>矩阵峰值除以所需 GEMM 数高于目标精度原生吞吐才划算。尾数越宽 GEMM 越少，故 RDNA 上 16 位切片胜 8 位，与方案本身无关。</p>
+<h3>累加宽度是隐形约束</h3>
+<p>切片乘积位宽与 FP32 累加余量决定可达精度：FP16 封顶两切片、BF16 三切片全覆盖，差别在乘积位宽 22 对 16。</p>
+<h3>模拟的价值定位</h3>
+<p>无配置达理论向量 FP32 峰值，只在原生核低于峰值处胜参考；价值在让无 FP32 指令的矩阵核承担 FP32 精度工作，及 FP64 模拟的线性成本路线。</p>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
