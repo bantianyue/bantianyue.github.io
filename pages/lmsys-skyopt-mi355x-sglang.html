@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.359 Agent团队调SGLang 12天 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.359 Agent团队调SGLang 12天</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://staging.lmsys.org/blog/2026-12-22-skyopt-mi355x">https://staging.lmsys.org/blog/2026-12-22-skyopt-mi355x</a></div>
+<h1>No.359 Agent团队对着真实基准调SGLang 12天:MI355X每GPU吞吐32.9K升到47.4K tok/s,split-K稀疏注意力核快5.2倍</h1>
+<ul>
+<li>原文链接：https://staging.lmsys.org/blog/2026-12-22-skyopt-mi355x</li>
+<li>收藏日期：2026-12-26</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化</li>
+<li>一句话要点：SkyOpt 编码 Agent 团队以一小时真实基准为目标长时迭代 SGLang，标尺拦 90% 改动；Muse Spark Open 12 天 64 会话每 GPU 32.9K 升 47.4K tok/s，已优化栈第二轮再加 3.7%。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>Agent for Infra 的完整实录：评估漏斗设计、瓶颈迁移追踪、好栈上增益藏身处三条规则都有实测数字。来源为 staging 链接，正式链接 2026-12-26 核查仍 404，内容完整。</p>
+<h2>核心结论</h2>
+<ul>
+<li>SkyOpt 结构：领队规划分配、写手各负责一块秒级自测、引导会话监控、基准固定只留确认改动；投机接受模拟外加 GSM8K 真实验证。</li>
+<li>自演化评估器：构建测试到写手标尺到一小时基准；标尺拦约 90% 改动、与基准排序约 80% 一致、约半数标尺至少重建一次，基准反向核标尺。</li>
+<li>上下文：SGLang 自有 Agent 技能供剖析与 CI 约定；跨运行教训逐字保留带证据，新测量压记录。资源：CPU 构建、空闲 GPU 快速检查、专用节点基准、租约与挂死停止，最多 10 写手。</li>
+<li>Kimi K3.1 Pro 第 0 天四改动全合并：split-K HIP 稀疏 MLA 最高快 5.2 倍、吞吐多 1.3%–6.9%（每行 top 2048 拆 2–16 工作组，48 会话稀疏 MLA 占步 18%）；行分片草稿投影 7.6 降约 1.6 ms/16K 预填充；小批量 MoE 排序 4 会话多 2.3%；行分片 MoE 前部选开多 40 GB/卡、吞吐最高多 12.5%、首 token 低 21%。</li>
+<li>Muse Spark Open（816B/42B 活跃，DFlash V2 每步验 8，压缩 MoE 8192 到 4096，46 滑窗加 16 全上下文）12 天：64 会话 32.9K/73 升 47.4K/142 tok/s，88 会话 52.1K/96，18 会话单用户 400 以上每 GPU 16.4K；同单用户速度 100–275 区间为第 0 天 1.7–3.5 倍；18–64 会话领先 B300 4.7%–14.0%（二次运行确认，灰带正负 4.15%），每美元 token 多 14%–91%。</li>
+<li>瓶颈迁移：第 1 天 GPU 工作削减 3.2 倍步只短 12%，主机成限；第 4 天 64 会话险胜 B300，第 5 天领先出噪声。MoE 专家已在带宽下限 14% 内，稠密 GEMM/归一化/路由器在下限 4–6 倍。</li>
+<li>配平验证注意力：总历史等大块切分、掩码只在边缘 tile、reduce 融合输出归一化与 sigmoid 门，注意力 8.0 降 5.4 ms/步，达所读 KV 的 HBM 下限 1.2 倍内。</li>
+<li>分片 MoE 前部：pooler/路由器/unpooler 分片到各 GPU，kernel 内推部分和固定序相加，前后各一次启动；8 行 28.3 降 19.7 微秒/层，单会话 386 升 412 tok/s。</li>
+<li>第二轮已优化栈（上游主线 12 月 3 日，固定 tp4 c40，三次 24 小时三写手，8 分钟固定负载打分加一小时确认）：40 会话吞吐多 3.7%（48419 升 50232）、单用户多 10%。三类增益：专家 kernel 128 行起 32 行块去重流（160 行路由 34–37/64 专家，25 MB 重流 8–9 块，解码加 1.6%–3.7%）；确切形状换库 hipBLASLt（112–208 行，冷预填充加 1.3%）；启动合并（all-reduce 加边界一启动、注册缓冲去复制、窗层 FlyDSL 冷预填充加 4.3%）。</li>
+<li>规则：好栈增益不在剖析第一的 kernel，在跑多频、确切形状哪个库胜、哪些启动共享；固定负载加 4.5%/1.6% 只推进一小时加 1.5%/1.8%（计输入 token、头 25 分钟暖缓存）。</li>
+<li>持续优化：同代码换流量形状增益 1.47 倍降 1.22 倍；分层持久引擎快层 16/48 层筛改动，检查 47 秒降 10–17 秒，3 小时快 1.59 倍。</li>
+<li>限制：Agent 重建上游已有、快 kernel 不等于快引擎；指南为从合并分支出发、已发布配方为参考、先查上游与 AITER、一优化一提交。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
