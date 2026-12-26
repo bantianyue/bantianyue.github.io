@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.360 Ironwood分离服务 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.360 Ironwood分离服务</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://developers.googleblog.com/disaggregated-serving-for-hybrid-moe-models-scaling-glm-53-flash-on-ironwood-tpu-with-sglang-torchtpu/">https://developers.googleblog.com/disaggregated-serving-for-hybrid-moe-models-scaling-glm-53-flash-on-ironwood-tpu-with-sglang-torchtpu/</a></div>
+<h1>No.360 预填充用PP8、解码用TP8加8路DCP:SGLang分离服务在Ironwood上每芯片45481 tok/s,高15-62%</h1>
+<ul>
+<li>原文链接：https://developers.googleblog.com/disaggregated-serving-for-hybrid-moe-models-scaling-glm-53-flash-on-ironwood-tpu-with-sglang-torchtpu/</li>
+<li>收藏日期：2026-12-26</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化</li>
+<li>一句话要点：GLM-5.3-Flash 混合 MoE 在 Ironwood 分离服务 1P2D 每芯片 45481 tok/s 胜同置 15%–62%；PP8 预填充、TP8/EP1+8 路 DCP 解码、容量匹配定 P/D、2P 撞约 20% 缓存切分税。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>分离服务拓扑选择的完整实测：预填充与解码最优拓扑相反的原因、P/D 配比公式、扩 2P 三条路径的成败证据，1M 上下文 Agent 负载一小时稳态数字齐全。</p>
+<h2>核心结论</h2>
+<ul>
+<li>模型 45 层：34 KDA 线性注意力、11 DSA 全注意力、42 MoE、多 token 预测。负载 1M 上下文 Agent 编码，前缀命中约 97%，真实投机解码。</li>
+<li>头条：1P2D 12 芯片每芯片 45481 tok/s、p90 交互性 71.6；80–230 交互性胜同置 TP8/EP1 15%–62%，准确率相同。</li>
+<li>MoE 环形核：EP1 每步多专家少行，gmm_v2 中间行 HBM 往返；4 槽 VMEM DMA 环 3 专家异步预取、1 专家计算片上累加，快 1.8–2.0 倍（64 token 454 降 240 微秒），逐比特一致。VMEM 启发式预算 38.4 MiB（计数乘 1.25 不超 64 MiB 的 75%），EP1 4 槽 12.56 MiB 装约 496 token，EP8 4 槽 97 MiB 超墙，自动选环深 EP1/2 为 4、EP4 为 2–3、EP8 为 2。</li>
+<li>有界页表 gather：DSA 每 token 2048 逻辑页，128 页一块；1M 上限朴素走 64 块，有界到实际块加成本模型选展开 G（C 不超 13 展开，C=16/32/64 时 G=5/8/9），短上下文快 4.3 倍（2.13 降 0.49 ms/层），期望成本 0.53 倍，VMEM 读再 0.87 倍。</li>
+<li>融合：KDA 门因子化对角 GEMM 使未缓存预填充升 8.1%（43.0K 升 46.5K）；批量变化 eager-op 风暴 15.7–20.4 ms 空闲泡占解码空闲约 60%（Mamba 槽阻塞读回、重复 gather 复制、13 顺序 eager op），消除后 TTFT 降约 38%、吞吐升 4.3%、交互性升 14%。FP8 LM 头中性（0.7/27 ms）。</li>
+<li>预填充 PP8：需求超约 300K tok/s 时胜 TP8/EP8，未缓存上限 48K 对 16K（3 倍）；96.5% 命中服务 500K 需 19K 未缓存已饱和 TP8。混合切分输 23%–50%。异步缓冲交接升 4.1%–7.4%、p90 TTFT 降约 14%，深度 4 再加 1.9%。层划分 6,6,6,6,6,5,5,5 与块 4096 不可动；400 KDA 槽加主机 HiCache 容量 300K 升 545K–603K。</li>
+<li>解码 TP8/EP1+8 路 DCP：带宽受限 74%–80%，8 核并读八分之一权重 KV；注意力 DP 复制权重每步多读 3.73–8.70 GiB/核，批量 96–128 才摊薄，实测活批量 2–29，DP2 输 26%。DCP4 输 4%–7%，无 DCP 输 8.7% 吞吐 37% 交互性。EP8 低批量退步 17%。批量上限设平均并发 1.25 倍。</li>
+<li>容量匹配：1P 上限约 545K–603K 固定，理想 D 数等于 1P 上限除目标交互性 1D 吞吐；1P1D 闲约 40% 预填充（D 上限约 333K），1P4D 饱和 P（约 24.3K/芯片），2P5D 桥中高交互性 33.3K/芯片。</li>
+<li>2P 三路径：两独立 PP8 每 P 443K 对 1P 546K–603K，税 19%–26%，路由四臂证明单靠路由关不掉（缓存感知崩 55% 命中 95.0 降 81.3，粘性修队列不修吞吐，复制共享前缀花约 1 个百分点命中率）；PP16 独立 2.3 倍但 P/D 每芯片 22023，锁步停顿中位 87 ms、KV 容量 32M 对 40M、单调度器；PP8xTP2 每芯片 18280，TP2 集合与 KV 传输争。横向 2xPP8 胜纵向 1.78–2.15 倍。</li>
+<li>配方：单主机 PP8 预填充配 TP8/EP1 解码横向副本按交互性匹配；下一步宽解码融合、跨主机共享前缀缓存、L3 KV 卸载、抬 16 GiB 每张量上限。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
