@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.361 Baseten决策模型推理 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.361 Baseten决策模型推理</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://www.baseten.co/blog/inference-engineering-for-decision-models/">https://www.baseten.co/blog/inference-engineering-for-decision-models/</a></div>
+<h1>No.361 只跑prefill无decode、块双向注意力打断KV前缀复用:Baseten决策模型30-50ms推理工程</h1>
+<ul>
+<li>原文链接：https://www.baseten.co/blog/inference-engineering-for-decision-models/</li>
+<li>收藏日期：2026-12-26</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）</li>
+<li>一句话要点：决策模型只跑预填充无解码，块双向注意力打断跨请求 KV 前缀复用，但状态每请求只处理一次多问题摊薄；延迟目标 30–100 ms 靠单卡横向副本与极速冷启动。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>无解码这一形态变化连锁改写注意力、缓存、批量与并行全部推理假设，是理解决策模型与嵌入重排模型服务差异的标本。</p>
+<h2>核心结论</h2>
+<ul>
+<li>形态：给定状态、问题列表、每题选项，决策直接由预填充生成，无解码阶段；用途含模型路由、网页导航、数据标注。状态可多模态，响应每题选择加各选项概率。</li>
+<li>模型谱：bison-1 31B（Gemma 4 31B IT）、mammoth-1 27B（Qwen3.5-27B）、groundhog-1 26B A4B MoE（Gemma 4 26B A4B IT，表现如四分之一尺寸稠密、智能如一半总参稠密）、elephant-1 9B、joey-1 2B。</li>
+<li>块双向注意力：bison-1 每五层因果混一层块双向，groundhog-1 共 30 层含 5 层均匀双向；无输出序列故因果非必需，双向看全状态。</li>
+<li>KV 复用失效：因果下共享前缀 KV 与后接无关可复用，双向须看全序列故前缀不可跨请求复用，无缓存 token 定价。</li>
+<li>状态摊薄：块双向只在状态块内、问题因果注意，状态每请求处理一次即使数百问题；用量状态加问题而非状态乘问题数。交互模式多问题并行单请求优于顺序迭代。</li>
+<li>延迟与基础设施：目标常低于 100 ms、最小 30–50 ms；不需模型并行，小模型单 H100、大模型 B200 余量，FP8 极长序列不需多芯片；小批量，数千 token 单请求可饱和 GPU，容量花横向多副本加路由器减排队。</li>
+<li>冷启动：最大模型 60 秒内，elephant 1200 次平均约 2 秒镜像权重初始化加 11 秒运行时启动。</li>
+<li>服务形态：按 token API 与专用部署共用 Baseten Embedding Inference 运行时。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
