@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.358 预热检查把NVFP4缩放从1.0覆写成351 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.358 预热检查把NVFP4缩放从1.0覆写成351</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://wayne.is-a.dev/blog/vllm-b12x-fc2-input-scale/">https://wayne.is-a.dev/blog/vllm-b12x-fc2-input-scale/</a></div>
+<h1>No.358 预热检查把NVFP4缩放从1.0覆写成351:vLLM专家块缩放舍入到0,GSM8K从182题变0题</h1>
+<ul>
+<li>原文链接：https://wayne.is-a.dev/blog/vllm-b12x-fc2-input-scale/</li>
+<li>收藏日期：2026-12-26</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、并行策略（推理）</li>
+<li>一句话要点：b12x 的 fc2 输入缩放与量化配置 a2_gscale 共用同一张量，DeepGEMM 预热重建配置原地重填 351.09，块缩放低于 E4M3 最小值舍入为 0，GSM8K 200 题 182 对变 0 对；独立张量修复后 192 对。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>低精度量化正确性故障的完整标本：缩放方向相反的两个后端（默认乘 a2_gscale、b12x 除以输入缩放）、别名张量、为 CUDA graph 保地址的原地重填、无关子系统预热触发，四个环节缺一不发作。数字链可逐项手算复核。</p>
+<h2>核心结论</h2>
+<ul>
+<li>触发四条件：flashinfer_b12x 后端（计算能力 12.x，如 GB10）、NVFP4 检查点带预固定输入缩放、DeepGEMM 可用（nvcc 12.9+）、预热开启（默认）。同命令在旧编译器机器上健康启动。</li>
+<li>NVFP4：4 比特值 0/0.5/1/1.5/2/3/4/6 带符号；每 16 值一块共享 E4M3 8 比特缩放（最大 448、最小正数约 0.002），整张量共享 32 比特缩放；校准最大值除以 6×448 存入检查点。</li>
+<li>a2_gscale = 2688 / 校准最大输入；Qwen3-30B-A3B-NVFP4 第 0 层 351.09（校准最大约 7.66），其余 47 层 1.39–123.59。fc1 同类缩放 b12x 不接收，故障只在 fc2。</li>
+<li>默认后端乘 a2_gscale：块缩放 = 块最大值 × a2_gscale / 6，乘后单独因子除掉；最大值 1.56 的块缩放 91.3 舍入 88，1.56 存 6，回来 1.50。</li>
+<li>b12x 除以输入缩放且 w2_alpha 传 1.0 不抵消，故输入缩放必须 1.0；后端把 1.0 写进 a2_gscale 并令 _fc2_input_scale 指向同一张量（一个张量两个名字）。</li>
+<li>DeepGEMM 预热逐 MoE 层问能否使用，取量化配置时 get_fused_moe_quant_config 从权重重建而非查表；2026 年 11 月后重建原地重填现有张量保 CUDA graph 地址，于是 351.09 写进 kernel 读的张量。</li>
+<li>数值后果：最大值 1.56 的块，缩放 1.0 时块缩放 0.26 舍入 0.25、存 6、乘中值 1.50；缩放 351.09 时块缩放 0.00074，低于 E4M3 最小正数约 0.00195 的一半，舍入 0，整块 16 值写零。第 0 层最大值低于约 2.06 的块全零；存活块值小约 351 倍，第 24 层约除 32、第 47 层除 1.39。</li>
+<li>修复：专家自有 torch.ones 独立张量存 1.0，删写 a2_gscale 的行；预热仍重填 a2_gscale，kernel 不读。改预热复用配置只去一个触发点，别名耦合仍在。</li>
+<li>测试：b12x 测试在非 12.x GPU 跳过、CI 收集步骤跑在跳过它的 GPU 上故未暴露；新增三测试（两项重建前后比对 kernel 读的张量、一项真实检查点问法国首都），主线全失败；把 a2_gscale 再交 kernel 时只有第三项失败。</li>
+<li>GSM8K 前 200 题贪心：默认后端 182/200（0.910），b12x 默认 0，b12x 关 DeepGEMM MoE 189（0.945），修复后 192（0.960）；GB10 上主线 b12x 0.000、cutlass 0.920、修复后 0.930。</li>
+<li>发行版 0.34.0/0.35.0 同病；绕过：VLLM_MOE_USE_DEEP_GEMM=0 或 VLLM_DEEP_GEMM_WARMUP=skip；权重重载重建后重复 b12x 设置写回 1.0，不发作。</li>
+</ul>
+<h2>机制要点</h2>
+<p>缩放方向是根源：同一 a2_gscale 对默认后端是乘数、对 b12x 是除数，1.0 是唯一对 b12x 无损的值（块缩放已贴合数值）。所有权修复优于触发点修复：状态归谁所有就由谁持有，借用配置张量存 kernel 私有状态，任何重建都会撤销。</p>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
