@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.362 Qwen4配MFlashKV:单张RTX 5090加NVMe SSD,512K解码吞吐达纯GPU SGLang的9.2倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.362 Qwen4配MFlashKV:单张RTX 5090加NVMe SSD,512K解码吞吐达纯GPU SGLang的9.2倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://saladday1-qwen4-mflashkv.static.hf.space/">https://saladday1-qwen4-mflashkv.static.hf.space/</a></div>
+<h1>No.362 Qwen4配MFlashKV:单张RTX 5090加NVMe SSD,512K解码吞吐达纯GPU SGLang的9.2倍</h1>
+<ul>
+<li>原文链接：https://saladday1-qwen4-mflashkv.static.hf.space/</li>
+<li>收藏日期：2026-12-26</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化</li>
+<li>一句话要点：Qwen4-35B-A3B 权重与 KV 都保持 FP8，完整 KV 历史以 4 KiB 页存本地 NVMe SSD，GPU 只留块索引与共享页缓存；提前三层预取、L 层重选、双 KL 蒸馏只训查询投影、逐层缓存奖励与预填充按层分组，单张 RTX 5090 在 512K 下总吞吐 1,548 tok/s，为纯 GPU SGLang 的 9.2 倍。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>稀疏注意力把 KV 访问压到每步不到 0.2% 历史，时间局部性让预取命中率达 96.8%，KV 下沉 SSD 因此从容量兜底变成吞吐放大器。单请求吞吐保持纯 GPU 的 98% 以上，收益全部来自批容量，是长上下文推理扩容的完整样本。</p>
+<h2>核心结论</h2>
+<ul>
+<li>容量账：1M token 输入近 10 GiB KV，16 并发近 160 GiB，是 32 GB 显存五倍；模型加载后剩余显存装不下一个 1M 请求。适配后同卡同时解码 16 个 1M 请求，总吞吐 905 tok/s，平均每请求 56.6 tok/s。</li>
+<li>访问模式：10 层 QSA 各由三层 GDN 在前；每块四 token，索引器每步最多选 512 块，读不到该层历史 0.2%；相邻步选块大量重叠。</li>
+<li>分页：FP8 每 QSA 层每 token 1 KiB，四 token 块正好 4 KiB 对齐 NVMe 页；索引向量 128 B 为页的 1/32，完整索引留 GPU；共享 LRU 页缓存同层并发共享。</li>
+<li>读路径：Shared NVMe 驱动预留硬件队列直映射 GPU，GPU kernel 发命令轮询完成；消费卡不支持 SSD 直写显存，4 MiB 锁页主机内存作 DMA 暂存，主机不留 KV 副本。</li>
+<li>预取与重选：L−3 层用 L 层索引器加上一 token 实际查询平均估计选 512 页，独立 CUDA 流异步取缺页；L 层用实际查询在缓存加预取页中重选，不再读 SSD 修正预取错误。</li>
+<li>蒸馏：教师冻结原模型从完整历史选页，学生模拟预取淘汰重选；并集上教师注意力分布与学生分数做 KL，提前选页与重选双损失只训 10 个 QSA 层 Q 投影，占 35B 骨干 0.03%，K 投影冻结。</li>
+<li>逐层读预算：L−3 层给缓存页加偏置、L 层去掉；每层按上一步实际读取量与目标自适应调奖励。56 个 256K 并发下每步 SSD 读 250.0 MiB 降到 36.9 MiB，吞吐 552 升到 2,051 tok/s；16×1M 下预取页 96.8% 已在显存。</li>
+<li>预填充按层分组：40 层分五组每组八层含两 QSA 层，128 块逐行横扫，2.375 GiB 缓存整给两个活跃层；搭建 SSD 读 1,523 GiB 降到 2.37 GiB，搭建时间降近 60%。</li>
+<li>吞吐：TPOT 中位数不超 25 ms 时 256K、512K、1M 总吞吐 1,953（48 并发）、1,548（28）、905（16）tok/s；纯 GPU SGLang 为 421（3）、168（1）、显存不足；优势 4.6 倍扩到 9.2 倍。对比 NVFP4 的 Basalt 加 DFlash2 仍高 27%、51%、57%，且主机内存只需 4 MiB 暂存对约 90 GiB。</li>
+<li>质量：GPQA Diamond 86.2 对 85.7、DeepSWE v1.1 62.3 对 63.2、APEX Agents v1.1 59.3 对 59.3、Chartography 27.2 对 27.1，相差都在一个百分点内。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>结果绑定 Qwen4 的 QSA 稀疏结构与三层 GDN 间隔，稠密注意力模型无此访问模式。</li>
+<li>消费级 SSD 随机 4 KiB 读性能与寿命未展开，物理盘测试会覆盖目标分区。</li>
+<li>对比系统 Basalt、NInfer 的配置由作者选取，跨系统结论需谨慎。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>块大小与存储页对齐、索引常驻 GPU、热页 LRU 共享，是 KV 分层存储的通用骨架。</li>
+<li>提前层估计加当前层重选的两遍选页，可迁移到其他稀疏注意力加外存缓存设计。</li>
+<li>按层自适应缓存奖励把 I/O 队列等待转成可控读预算，比固定阈值稳健。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
