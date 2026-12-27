@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.365 把验证规则写进训练损失:BV Loss让块扩散草稿平均多留0.86个token,解码最高5.34倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.365 把验证规则写进训练损失:BV Loss让块扩散草稿平均多留0.86个token,解码最高5.34倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://a2sys.ai/blog/bv-loss/">https://a2sys.ai/blog/bv-loss/</a></div>
+<h1>No.365 把验证规则写进训练损失:BV Loss让块扩散草稿平均多留0.86个token,解码最高5.34倍</h1>
+<ul>
+<li>原文链接：https://a2sys.ai/blog/bv-loss/</li>
+<li>收藏日期：2026-12-27</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）</li>
+<li>一句话要点：BV loss把块验证规则本身变成草稿模型训练目标，损失等于预期被丢弃的草稿比例，只换损失不换架构与推理，DFlash/DSpark平均接受长度4.09升4.95，解码最高5.34倍。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>起草与验证都已从单token块化，训练损失却仍逐token打分。把判据本身写进损失，是训练推理一致性的干净样本：只换损失的对照让增益可直接归因。</p>
+<h2>核心结论</h2>
+<ul>
+<li>定义：BV loss等于块验证预期丢弃的草稿比例，越低每份草稿保留越多；CE逐token打分、从不看保留量。</li>
+<li>对照：DFlash与DSpark为Qwen3-4B、Qwen3-8B同数据同预算各训CE与BV两版，架构、数据、推理全不变。</li>
+<li>接受长度：Qwen3-4B配DFlash从每次验证4.09升4.95 token，多留0.86个。</li>
+<li>加速：四配对平均3.84到4.00倍，任务区间聊天2.39倍到数学5.34倍，CE为2.09到4.66倍；每基准最慢BV胜最快CE。单张B200批1、温度1块验证、七基准平均。</li>
+<li>块验证：整草稿一起判，强结尾弥补弱token，输出分布仍恰为大模型分布。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>只测DFlash与DSpark配Qwen3-4B/8B，批大小1；大批与长上下文未测。</li>
+<li>自回归起草器与树形验证的扩展为设想，未验证。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>把推理判据变成预期丢弃比例，是训练目标对齐验证规则的通用配方。</li>
+<li>只换损失的对照设计，增益归因最干净。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
