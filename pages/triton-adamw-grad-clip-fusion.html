@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.370 把梯度裁剪缩放塞进AdamW核:删掉一趟全梯度读写,访存40N降到32N,实测快1.25倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.370 把梯度裁剪缩放塞进AdamW核:删掉一趟全梯度读写,访存40N降到32N,实测快1.25倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://dev.to/aditi_sikarwar/fusing-gradient-clipping-into-a-triton-adamw-kernel-125x-50gd">https://dev.to/aditi_sikarwar/fusing-gradient-clipping-into-a-triton-adamw-kernel-125x-50gd</a></div>
+<h1>No.370 把梯度裁剪缩放塞进AdamW核:删掉一趟全梯度读写,访存40N降到32N,实测快1.25倍</h1>
+<ul>
+<li>原文链接：https://dev.to/aditi_sikarwar/fusing-gradient-clipping-into-a-triton-adamw-kernel-125x-50gd</li>
+<li>收藏日期：2026-12-28</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化</li>
+<li>一句话要点：全局范数裁剪的scale在AdamW核寄存器里乘掉，删掉scale趟，访存40N降32N，三种负载实测恰好1.25倍。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>访存受限核的完整优化叙事：先算脊点定情形，用字节模型预测每一步，再逐项删工作。两次预测失败与一个基准bug都如实记录，方法论可迁移。</p>
+<h2>核心结论</h2>
+<ul>
+<li>情形：裁剪每元素约3 FLOP搬12字节，0.25 FLOP每字节，T4平衡线约25，低100倍，只有字节与启动重要。</li>
+<li>删启动：多张量应用计划表加一次启动，2000小张量74毫秒压到0.4毫秒，快186倍；启动含藏不住的GPU排空间隙约2.3微秒每核。</li>
+<li>天花板：纯读266 GB/s、读加写约235，实际253已达纯读95%，调优取消。</li>
+<li>提前退出：scale为1跳过第二趟，12N降4N，不裁剪快3倍，裁剪零成本。</li>
+<li>融合：AdamW加载g后寄存器乘scale，40N降32N，三负载均1.25倍；2000小张量比PyTorch快15.5倍。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>硬件是Kaggle Tesla T4，负载最大GPT-2 small量级，结论不可直接推广到大模型与新卡。</li>
+<li>融合后g在内存保持未裁剪，靠zero_grad语义保证安全。</li>
+<li>单核寄存器屏障版本未做，寄存器文件约10 MB限制规模。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>先预测再测量，字节模型说中0.60、3倍、1.25倍。</li>
+<li>修改自身输入的基准会漂移情形，用不可能数字做哨兵。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
