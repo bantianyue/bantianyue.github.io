@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.368 张量z维从512改到511:避开DRAM行缓冲冲突,MI210带宽98.5涨到1218.9 GB/s · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.368 张量z维从512改到511:避开DRAM行缓冲冲突,MI210带宽98.5涨到1218.9 GB/s</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://streamhpc.com/blog/2026-12-24/aoko-18-christmas-dram-conundrum/">https://streamhpc.com/blog/2026-12-24/aoko-18-christmas-dram-conundrum/</a></div>
+<h1>No.368 张量z维从512改到511:避开DRAM行缓冲冲突,MI210带宽98.5涨到1218.9 GB/s</h1>
+<ul>
+<li>原文链接：https://streamhpc.com/blog/2026-12-24/aoko-18-christmas-dram-conundrum/</li>
+<li>收藏日期：2026-12-28</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化</li>
+<li>一句话要点：合并访问与向量化都做对的拷贝核因524288字节步距不断撞DRAM行缓冲，MI210带宽只有98.5 GB/s，z维512改511后涨到1218.9 GB/s。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>数据局部性通常只讲缓存与共享内存bank，本篇补上芯片外一层：DRAM行缓冲。步距与行缓冲总容量同量级时，几乎每次访问都要换行，带宽差峰值16倍。</p>
+<h2>核心结论</h2>
+<ul>
+<li>例子：1024乘16乘512乘128的1吉字节拷贝，64线程合并、16字节向量化、每块1024线程，MI210实测98.5 GB/s，峰值1640 GB/s。</li>
+<li>机制：DRAM分通道、bank组、bank、行；行须先载入行缓冲，换行要写回加激活。</li>
+<li>账目：步距1024乘512等于524288字节；MI210行缓冲总容量估算512到2048千字节，与步距同量级。</li>
+<li>修复：z维512改511，带宽1218.9 GB/s，约12.4倍，与共享内存填充同族。</li>
+<li>扫描：AMD MI210与RX 9070 XT呈周期模式，z维为16的倍数最差；RTX 5080未见，可能打散更复杂或未触发。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>MI210的HBM2e内部参数为公开文档推测，非官方规格。</li>
+<li>只测拷贝核与三种设备，结论不可跨卡推广。</li>
+<li>511的形状代价与上层布局影响未讨论。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>带宽远低于峰值且合并访问无误时，查步距是否与行缓冲容量同量级。</li>
+<li>把维度挪开2的幂次一位，先做步距扫描看周期性再定形状。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
