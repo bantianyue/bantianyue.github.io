@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.371 B200 GEMM核273到1520 TFLOP/s:双SM多播加六级流水线,逼近cuBLAS的1763 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.371 B200 GEMM核273到1520 TFLOP/s:双SM多播加六级流水线,逼近cuBLAS的1763</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://lukehuang33.github.io/blog/b200-matmul-kernels-part-2.html">https://lukehuang33.github.io/blog/b200-matmul-kernels-part-2.html</a></div>
+<h1>No.371 B200 GEMM核273到1520 TFLOP/s:双SM多播加六级流水线,逼近cuBLAS的1763</h1>
+<ul>
+<li>原文链接：https://lukehuang33.github.io/blog/b200-matmul-kernels-part-2.html</li>
+<li>收藏日期：2026-12-29</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、Blackwell</li>
+<li>一句话要点：Kernel 4到7依次加上STMatrix与TMA store、双SM多播、六级环形缓冲区流水线与写回双缓冲，B200 GEMM从273升到1520 TFLOP/s，最大一跳是流水线化与warp特化的3.3倍。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>Blackwell tcgen05/TMA编程模型的四步进阶，每步给出机制、同步细节与实测数字，收益分布极不均匀，适合校准优化优先级：先消除串行闲置，再减搬运，最后才抠epilogue。</p>
+<h2>核心结论</h2>
+<ul>
+<li>Kernel 4 STMatrix+TMA store：stmatrix把warp输出汇聚进共享内存（128B swizzle防bank冲突），TMA整块存回；273 TFLOP/s略低于Kernel 3的285，store减少的收益被同步抵消，价值在异步前提。同步方向翻转：load防消费过期数据，store用cp.async.bulk.wait_group.read防覆写未读完的源缓冲区。</li>
+<li>Kernel 5 双SM多播：两CTA经分布式共享内存各加载256×256输入的一半，CtaGroup.TWO协作一次MMA，加载存储减半，440 TFLOP/s约为此前1.5倍；TMEM布局随MMA配置重算。</li>
+<li>Kernel 6 六级流水线：6阶段环形缓冲区（共享内存能塞下的最大级数）加warp特化（1 warp发TMA、1 warp发MMA、4 warp做epilogue），TMA与MMA重叠，1469 TFLOP/s达Kernel 5的3.3倍；流水线理论上限2倍，环形缓冲暂存挂起TMA再补一截。</li>
+<li>Kernel 7 写回双缓冲：epilogue双缓冲区交替，c_buffer=subtile_idx%EPI_STAGES，subtile 128×32，最多一个store挂起；1520 TFLOP/s只比1469高约3.5%，因每tile 64次加载对8次store。</li>
+<li>空间分配：输入阶段2×128×64×2=32KB，输出阶段128×32×2=8KB，共享内存优先给加载缓冲区；每多一级边际收益递减。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>单一GEMM形状与bf16配置的实测，距cuBLAS 1763与B200理论峰值2250 TFLOP/s仍有距离。</li>
+<li>缓冲区级数未扫参，6级是共享内存上限而非实测最优证明。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>优化顺序按瓶颈占比：串行闲置（3.3倍）&gt;重复搬运（1.5倍）&gt;epilogue（3.5%）。</li>
+<li>TMA store同步三件套：proxy fence发布、wait_group.read等读完、CTA同步后复用缓冲区。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
