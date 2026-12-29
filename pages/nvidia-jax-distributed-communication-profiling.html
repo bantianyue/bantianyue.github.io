@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.374 英伟达JAX分布式通信profiling · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.374 英伟达JAX分布式通信profiling</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://github.com/NVIDIA/JAX-Toolbox/blob/main/tutorials/jax-profiling/profile_distributed_communication.ipynb">https://github.com/NVIDIA/JAX-Toolbox/blob/main/tutorials/jax-profiling/profile_distributed_communication.ipynb</a></div>
+<h1>No.374 英伟达JAX分布式通信profiling:all-reduce后丢大半改reduce-scatter,迟到rank让同伴空等20ms</h1>
+<ul>
+<li>原文链接：https://github.com/NVIDIA/JAX-Toolbox/blob/main/tutorials/jax-profiling/profile_distributed_communication.ipynb</li>
+<li>收藏日期：2026-12-29</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（训练）</li>
+<li>标签：并行策略（训练）、推理可观测、工具手册</li>
+<li>一句话要点：每台GPU算出4096×4096完整贡献后all-reduce复制、只留1/N行，换psum_scatter直接拿分片；权重切两半让reduce-scatter与下一个GEMM重叠，步时12.340降到11.890毫秒；多节点注入20毫秒主机停顿，先到的rank在AllReduce里空等20.126毫秒。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>一套可复现的分布式通信排查实验：同一负载三种病因逐个隔离，过度通信、通信未重叠、rank迟到，每种都给Nsight Systems判读路径与对照组，数字带条件。</p>
+<h2>核心结论</h2>
+<ul>
+<li>过度通信：psum复制完整4096×4096求和矩阵，dynamic_slice_in_dim只取本地行，N台GPU每台只用1/N。Thunk的HLO ROOT形状加消费方切片是定位证据，NCCL行标签比生成核函数名可靠，XLA可能把多个集合通信并进一次启动。</li>
+<li>psum_scatter：scatter_dimension=0、tiled=True直接返回连续行分片，选中ReduceScatter事件10.331毫秒；只适用于每rank只要对应分片，下一步若gather回完整张量须计入端到端。</li>
+<li>重叠：权重切左右两半，一半reduce-scatter时算另一半GEMM，异步调度两台GPU重叠1.573与0.583毫秒，完整步中位12.340降到11.890毫秒，输出误差为零、哈希一致。开关含延迟隐藏调度器与两个合并阈值置0，串行对照关异步reduce-scatter。</li>
+<li>迟到rank：无延迟对照两rank的AllReduce为79与78微秒；进程1每步主机睡20毫秒后，rank 0涨到20.126毫秒、rank 1仍78微秒，结束对齐估到达晚约20.05毫秒。跨主机先查Report alignment source，UTC/NTP偏移可能掩盖间隔。</li>
+<li>六步顺序：准备同负载、量化NCCL占比与暴露、查消费方布局、比集合通信形态、对齐查迟到、验证分片与完整步，之后才调NCCL。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>单机两卡4096方阵的合成负载，时长与重叠量随系统、互连和形状变化；多节点只注入主机停顿一种迟到形态。</li>
+<li>reduce-scatter替换前提是下游接受分片布局，真实模型常有后续gather或重分片，收益要端到端重测。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>长集合通信先查消费方：输出形状与下一步实际使用的分片对不上，就是过度通信。</li>
+<li>判读认NCCL行事件标签并与蓝色核函数对齐，核函数名在合并启动时只描述部分工作。</li>
+<li>迟到诊断用无延迟对照加结束对齐估到达，慢退出必须靠可信共同钟比结束时刻。</li>
+<li>重叠收益以完整步计时验收，时间线重叠跨度会高估，核函数争抢资源。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
