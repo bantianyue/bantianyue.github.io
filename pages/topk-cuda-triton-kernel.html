@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.380 精确Top-K核优化 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.380 精确Top-K核优化</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://medium.com/@aditi.sikarwar25/32-ms-to-0-024-ms-optimizing-a-top-k-kernel-in-cuda-then-porting-it-to-triton-8074f0999eb7">https://medium.com/@aditi.sikarwar25/32-ms-to-0-024-ms-optimizing-a-top-k-kernel-in-cuda-then-porting-it-to-triton-8074f0999eb7</a></div>
+<h1>No.380 32毫秒到0.024毫秒:精确Top-K核逐瓶颈优化,256用户比torch.topk快5.2倍</h1>
+<ul>
+<li>原文链接：https://medium.com/@aditi.sikarwar25/32-ms-to-0-024-ms-optimizing-a-top-k-kernel-in-cuda-then-porting-it-to-triton-8074f0999eb7</li>
+<li>收藏日期：2026-12-30</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、推理可观测</li>
+</ul>
+<h2>一句话要点</h2>
+<p>128,000 个分数选 Top 50，朴素计数 32.1 毫秒。采样 32,768 个分数定精确截断值过滤到约 212 个存活者，再用无屏障计数代替排序，单用户核时间 0.024 毫秒；256 用户端到端 0.888 毫秒对 torch.topk 4.649 毫秒，快 5.23 倍，单用户因固定成本慢 15%。</p>
+<h2>为什么值得读</h2>
+<p>完整的瓶颈迁移实录：比较量、屏障等待、启动次数、过滤带宽、采样规模逐个成为主导，每步只改当下最慢阶段并实测。采样截断的精确性论证与端到端计时翻转单用户结论两点可直接复用。</p>
+<h2>核心结论</h2>
+<ul>
+<li>块内双调排序工作少 4,000 倍、时间只快 202 倍到 0.159 毫秒，后两轮 5% 工作占三分之一时间，55 阶段屏障等待主导。</li>
+<li>样本第 50 好作截断值，已有 50 个真实分数不低于它，低于截断值的确定出局；坏样本只多放存活者，溢出（上限 1,024）走慢速回退仍精确。200 个随机列表存活者 307 到 563。</li>
+<li>约 300 存活者计数只需约 85,000 次比较且零阶段等待，采样与收尾都换计数后 0.056 降到 0.024 毫秒，单用户核比 PyTorch 快 3.58 倍。</li>
+<li>批处理把 768 次启动并成 3 次，256 用户 6.91 降到 0.93 毫秒；float4 过滤快 1.75 倍，读 276 GB/s 达 T4 带宽上限 86%。</li>
+<li>采样规模最佳 32,768（中位存活 212），总时间 0.66 毫秒；真实 Qwen2.5-0.5B 分数存活中位 230.5、最多 349。</li>
+<li>端到端含回拷与溢出检查：256 用户快 5.23 倍，单用户 0.127 对 0.111 毫秒慢 15%。Triton 版 256 用户 1.290 毫秒，仍快 3.6 倍，但需 4 次启动且代码更长（64 行对 47 行）。</li>
+</ul>
+<h2>局限</h2>
+<p>只测 Tesla T4、k=50、一个真实模型四个提示；分数顺序不走运会溢出回退 torch.topk；分数须 32 位浮点且词表能被 4 整除；未与 SampleSelect、RTop-K 等已有选择算法比较；单用户大语言模型生成中 Top-K 只占约 0.3%，价值在高并发服务。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>先分清瓶颈类型（计算、等待、启动、内存）再改，每步实测各阶段占比。</li>
+<li>采样定截断加精确下界保证：随机性只影响速度不影响答案。</li>
+<li>小规模用 O(n²) 计数换零同步，规模阈值由屏障成本决定。</li>
+<li>核计时必须含回拷与检查的端到端版本，批次规模决定结论方向。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
