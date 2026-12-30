@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.382 PyTorch重构AMD上index_select反向:排序分块归约替原子加,MI300X最高快119倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.382 PyTorch重构AMD上index_select反向:排序分块归约替原子加,MI300X最高快119倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://pytorch.org/blog/from-atomic-contention-to-100x-speedups-redesigning-pytorchs-index_select-backward-on-amd-gpus/">https://pytorch.org/blog/from-atomic-contention-to-100x-speedups-redesigning-pytorchs-index_select-backward-on-amd-gpus/</a></div>
+<h1>No.382 PyTorch重构AMD上index_select反向:排序分块归约替原子加,MI300X最高快119倍</h1>
+<ul>
+<li>原文链接：https://pytorch.org/blog/from-atomic-contention-to-100x-speedups-redesigning-pytorchs-index_select-backward-on-amd-gpus/</li>
+<li>收藏日期：2026-12-30</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、训练核心流程</li>
+</ul>
+<h2>一句话要点</h2>
+<p>推荐批次重复 ID 去重后 index_select 反向逐元素原子加同一行，M=700 万单热点行约 168 毫秒对唯一索引约 3.2 毫秒；排序分块归约接进 index_add_，MI350X 峰值加速 100 倍、MI300X 119 倍，几何平均 5.6 与 6.7 倍，生产模型训练步时间降 5% 到 8%。</p>
+<h2>为什么值得读</h2>
+<p>写冲突型瓶颈的完整治理样本：第一版排序归约在倾斜分布快 7 倍、均匀分布却慢 3 倍，随后逐项拆解紧凑归约、排序、转换与热点并行开销，把全分布推到基线之上（1.03 到 100 倍），且接入点选择保住双重反向与 torch.compile。</p>
+<h2>核心结论</h2>
+<ul>
+<li>前向每输出行只写一次受带宽限制；反向 grad_x[r, :] 为所有 idx[i]=r 的 grad_out[i, :] 之和，原核逐元素原子加，ROCm bf16/fp16 原子加多为比较交换重试且每次舍入到低精度。</li>
+<li>排序归约：(目标索引, 原梯度行) 排序成组，512 项分块寄存器归约；短组单写者直存无原子加，跨块才原子加合并；通过排序置换读原梯度，不生成重排副本。</li>
+<li>第一版 M=350 万：倾斜分布加速 3.34 到 7.03 倍，均匀分布 0.37 到 0.78 倍；延迟拆解总 3213.5 微秒，紧凑归约 1979.8 微秒居首。</li>
+<li>紧凑核改进：去屏障与共享内存元数据、按实际组数编号、启动配置升到每块四 wave，性能提升约 35%；布局换 &lt;16, 16&gt; 每线程八特征再提升 30%，仅用于每块平均不足约 384 行。</li>
+<li>排序强制 OneSweep 基数排序（M≥100 万）加 int32 key，累加改回输入 dtype（块内仍 FP32 寄存器），两项省约第一版延迟 26%。</li>
+<li>热点并行：短段 ≤512 直接归约，中段 513 到 8,192 用 128/512 项块，长段 &gt;8,192 用 512 项块加 1,024 线程第二遍按 lane 顺序合并，确定且无原子加；v2f16 打包原子加减半 fp16 原子次数。</li>
+<li>全分布（bf16/fp16/fp32，D=128/256，M≥100 万）快 1.03 到 100 倍；24 个基准格子 MI350X 与 MI300X 全胜；临时内存 M=N=100 万、D=128、BF16 约 24.5 MB。</li>
+<li>接进 index_add_ 而非新自动微分函数：index_select 公式不动，双重反向、前向自动微分、torch.compile 照常，其他符合条件调用方同受益。</li>
+</ul>
+<h2>局限</h2>
+<p>门控窄：仅 MI300X/MI350X、alpha=1、M≥100 万、D 为 128 或 256、连续且 fp16/bf16 需 4 字节对齐；D=64 在 144 个情形中 21 个慢于基线（低到 0.66 倍）未启用；8K 到 1M 区间门控未扫；NVIDIA 侧仅内部 B200 对照（单热点行 30.8 毫秒对 MI350X 排序路径 1.67 毫秒），排序路径未落地。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>散射加反向先排序成组再分块归约，把写冲突在归约前消除，原子加只剩跨块合并。</li>
+<li>消除争用的方案必须同时压低无争用开销：用延迟拆解定位紧凑核、转换、排序各自占比再逐项削。</li>
+<li>优化接进底层算子 index_add_ 而非复合算子反向，保住自动微分可微性与编译兼容。</li>
+<li>门控用固定成本摊薄逻辑解释（约十次核启动加基数排序），最小收益 1.03 倍也报。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
