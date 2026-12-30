@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.384 一条trajectory看懂RL:四次订位只有一次对,verifier打分,GRPO算advantage,长尾逼出异步训练 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.384 一条trajectory看懂RL:四次订位只有一次对,verifier打分,GRPO算advantage,长尾逼出异步训练</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/chengxilics/status/2137981129064071188">https://x.com/chengxilics/status/2137981129064071188</a></div>
+<h1>No.384 一条trajectory看懂RL:四次订位只有一次对,verifier打分,GRPO算advantage,长尾逼出异步训练</h1>
+<ul>
+<li>原文链接：https://x.com/chengxilics/status/2137981129064071188</li>
+<li>收藏日期：2026-12-30</li>
+<li>星级：4⭐</li>
+<li>主题：训练核心流程</li>
+<li>标签：训练核心流程、AI Agent</li>
+</ul>
+<h2>一句话要点</h2>
+<p>同一订餐厅任务独立做四遍只有 D 做对，verifier 查订位记录与花生确认防 reward hacking，四条分数 0、0、0、1 经 GRPO 组内比较变成 +0.75 与 −0.25 的 advantage，只落在模型自己写的 token 上；长尾逼出 partial rollout 与 disaggregate 异步训练，代价是 off-policy 与 sampler/trainer mismatch，靠 TITO、importance sampling 与 Score Centering 修正。</p>
+<h2>为什么值得读</h2>
+<p>用一条订位 trajectory 把生产 RL 全链路串成因果链：打分、组内比较、loss mask、信号分配、sampler/trainer 分工、长尾、异步、版本落后、数值不一致、旧数据取舍与并发控制，每解决一个问题露出下一个，是理解 RL infra 取舍的完整样本。</p>
+<h2>核心结论</h2>
+<ul>
+<li>verifier 查记录不看回复措辞：只查订好了会让没订的 A 得 1 分、说实话的 B 得 0 分；订位存在加花生确认两条都满足才得 1 分。rubric 部分分会让没问花生的 C 得 0.5 分，高于四条平均 0.375 反而鼓励它，硬条件应作门槛。</li>
+<li>reward hacking 两类：没做成却说做成，靠改进打分防；绕开任务凑分数、翻测试与打分标准，要把 agent 环境、工具环境与 verifier 分开运行，中间加 gate。题目与 verifier 本身也会错，SWE-Bench Pro V2 在 731 道题中删掉 89 道无效题；入训前正确结果必须通过、什么都不做必须不通过。</li>
+<li>GRPO 组内比较：分数 0、0、0、1，平均 0.25，D 的 advantage +0.75，A、B、C 各 −0.25；全对或全错时 advantage 全零没有信号。训练后期能提供信号的任务可能只剩两成左右，pre-flight filtering 去掉全对全错会带来中等难度 bias。</li>
+<li>只有模型自己写的 token 参与训练，用户任务、环境返回与店家回复用 loss mask 遮掉；verifier 只给整条一个分，每条内每个 token 带同一个 advantage。按 trajectory 平均时长 trajectory 的 token 权重被稀释，按 token 平均避免模型越写越长。</li>
+<li>sampler 生成、trainer 更新 weight，weight sync 把新版本发回 sampler；policy 即每步选 token 的方式。colocate 同步要陪最慢的 D 空等并付 swap 开销，partial rollout 暂停 D 先训练别的任务，disaggregate 两边同时进行只在 weight sync 暂停，比例可动态调整。</li>
+<li>异步代价是数据变旧与版本混杂：D 前四步 v4、后两步 v5，训练时 trainer 已到 v6，属 off-policy。token 重新切分会让花生合成一个 token、概率配错位，保存 token ID 直接拼接即 TITO；版本相同也会因 kernel 与 reduction 累加顺序不同产生 training-inference mismatch 并累积成 drift。</li>
+<li>修正两种：importance sampling 按新旧概率比逐 token 调权重，备注 20% 到 40% 放大两倍、周六 80% 到 40% 缩小一半，极小旧概率需 clamp；Score Centering 去掉 mismatch 带来、与好坏无关的更新方向，需估计全词表 distribution，top-k 与 Monte Carlo 在 bias 与 variance 间取舍。</li>
+<li>旧 trajectory 丢弃有偏：慢的 D 恰是做对的，只按新旧丢会偏向短快 trajectory，整组也跟着变旧；折中包括只遮太旧的 token 段、丢过早回来的短 trajectory、按任务限并发、窗口内先完成先用。</li>
+<li>并发与 TPS：8 条加到 64 条每 GPU TPS 涨到四倍多，但单条写同样长内容花 3.6 倍时间；只盯 TPS 会让 trajectory 更 off-policy 甚至被丢，丢掉的 token 也算 TPS。对策是旧的优先调度、按落后幅度调并发、单独低 latency sampler，都会引入 bias。</li>
+</ul>
+<h2>局限</h2>
+<p>订餐厅任务、四条 trajectory、版本与概率均为讲解构造，无真实运行记录；TPS 曲线来自单独推理测试（4 张 B300、NVFP4），非训练记录；Score Centering 只讲直觉不讲构造与公式。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>打分查状态不查措辞，硬条件作门槛，agent 与 verifier 环境隔离加 gate。</li>
+<li>组内 advantage 只在有对有错时存在，任务筛选与 filtering bias 要一起看。</li>
+<li>异步省空等但引入 off-policy，token ID、概率、版本、loss mask 必须完整记录，MoE routing 与 SC 候选走共享存储带引用。</li>
+<li>TPS 不是训练效率，单条 latency 决定数据新旧，调度与并发要按落后幅度调。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
