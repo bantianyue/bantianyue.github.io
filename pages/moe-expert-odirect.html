@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.381 MoE专家O_DIRECT直读 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.381 MoE专家O_DIRECT直读</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://carmenlok.com/blog/hidden-cost-of-large-models/">https://carmenlok.com/blog/hidden-cost-of-large-models/</a></div>
+<h1>No.381 MoE专家权重改走O_DIRECT直读:每token缺页482降到1,DGX Spark解码快6.8倍</h1>
+<ul>
+<li>原文链接：https://carmenlok.com/blog/hidden-cost-of-large-models/</li>
+<li>收藏日期：2026-12-30</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、MoE 架构、推理可观测</li>
+</ul>
+<h2>一句话要点</h2>
+<p>内存装不下 MoE 模型时专家加载靠缺页驱动只有 4.6 GB/s，并行 O_DIRECT 绕过页缓存直读锁定内存升到 11 到 12 GB/s，每 token 主缺页 482 降到约 1，DGX Spark 解码快 6.8 倍；模型装得进 RAM 时反而慢 52%。</p>
+<h2>为什么值得读</h2>
+<p>存储路径瓶颈的完整实证：缺页与页缓存锁竞争把 22 GB/s 阵列压到 21%，显式并行直读回收 2.5 倍吞吐，且给出反例边界与上游合入形态（自动激活加流水线化）。</p>
+<h2>核心结论</h2>
+<ul>
+<li>DeepSeek-V4-Pro 在内存不足工作站上专家加载 4.6 GB/s，约阵列实测 22 GB/s 的 21%；每 token 482 次主缺页，页缓存锁竞争严重，加读取线程更糟。</li>
+<li>并行 O_DIRECT 直读锁定主机内存：吞吐 11 到 12 GB/s，缺页降到每 token 约 1 次，权重、路由、计算不变。</li>
+<li>DGX Spark GLM-5.3-Flash Q4 解码 6.81 倍（0.57 到 3.88 token/s）；工作站 1.67 到 2.69 倍；RTX 2080 1.27 倍。KL 散度可忽略，Top token 预测相同。</li>
+<li>维护者流水线化磁盘读与 GPU 上传：提示处理 151.7 秒降到 9.53 秒，锁定暂存内存 512 降到 64 MiB（少 87.5%），2026-12-06 合入 llama.cpp，内存受限自动激活。</li>
+<li>反例：装得进 RAM 慢 52%，1.4 倍内存上限慢 48%；预填充绕缓存让解码缓存变冷，阶段切换不是直截了当的解法。</li>
+</ul>
+<h2>局限</h2>
+<p>单作者实测，配置覆盖有限；策略边界（何时启用直读）未定量，略超内存上限时页缓存仍赢；O_DIRECT 要求缓冲区与偏移块对齐且无缓存复用。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>缺页计数与锁竞争剖析定位存储路径瓶颈，先于换硬件。</li>
+<li>显式并行大块直读替代缺页驱动小读，锁定内存作 GPU 上传暂存。</li>
+<li>优化带自动激活条件与反例数据一起合入，避免通用化误伤。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
