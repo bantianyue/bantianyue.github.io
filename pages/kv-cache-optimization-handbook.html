@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.387 KV缓存优化全解:从MHA,GQA,MLA到跨层共享,量化,稀疏注意力与系统级优化 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.387 KV缓存优化全解:从MHA,GQA,MLA到跨层共享,量化,稀疏注意力与系统级优化</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/_gradyx/status/2137963231398302200">https://x.com/_gradyx/status/2137963231398302200</a></div>
+<h1>No.387 KV缓存优化全解:从MHA,GQA,MLA到跨层共享,量化,稀疏注意力与系统级优化</h1>
+<ul>
+<li>原文链接：https://x.com/_gradyx/status/2137963231398302200</li>
+<li>收藏日期：2026-12-30</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化</li>
+</ul>
+<h2>一句话要点</h2>
+<p>标准KV缓存大小M_KV=2·L·S·H_KV·d_head·B，优化分四类指标看:逻辑大小、物理分配、GPU驻留量、解码显存流量；MQA/GQA共享KV头、MLA低秩潜在表示、CLA/YOCO/Healing跨层复用、KIVI/SealKV/KVSeal量化、DSA/CSA/HCA稀疏与序列压缩、PagedAttention/前缀缓存/卸载/预填充解码分离系统级管理，分别改动公式不同因子。</p>
+<h2>为什么值得读</h2>
+<p>一篇把KV缓存优化全谱系按公式因子组织:头数、表示维度、层数、每元素字节数、序列长度、分配与驻留。每种方法都给出缓存大小公式、收益数字与代价，适合做选型对照与面试式速查。</p>
+<h2>核心结论</h2>
+<ul>
+<li>速览:因果掩码使历史K/V可复用，预填充并行填缓存、解码逐token追加；缓存随上下文线性增长且每步全读，带宽成瓶颈。四指标逻辑大小、物理分配、GPU驻留、解码流量须分开评估。</li>
+<li>MQA:32个Query头共享1个KV头，缓存缩小到三十二分之一，代价是表达空间受限。GQA分组共享，32头配8个KV头缩小到四分之一，取舍更均衡。</li>
+<li>MLA:低秩联合压缩加矩阵吸收加解耦RoPE，每token每层只存d_c潜在向量与d_R位置Key，M_MLA=L·S·(d_c+d_R)·B；DeepSeek-V2约相当于2.25个KV头的GQA，较DeepSeek 67B缓存缩小93.3%，代价是架构改造、专用核与更多算术运算。</li>
+<li>跨层:CLA层两两分组缓存减半，可与MQA/GQA叠加再减半；YOCO全局缓存公式去掉L因子；YOCO-U递归自解码器加深计算不增大全局缓存；Healing跨层潜在压缩加离线训练编码解码器，16层一组、27倍压缩保留LongBench 97.7%、47倍保留96.9%，生成速度降为原来的二点三分之一到一点六分之一。</li>
+<li>量化:KIVI Key按通道、Value按token的2比特非对称量化加残差缓存，峰值显存缩小到二点六分之一；SealKV格状编码量化加核内重建，2比特缓存缩小到六点六分之一、vLLM峰值解码吞吐最高3.44倍；KVSeal利用BF16指数分布无损编码，常驻缓存缩小到1.3分之一、注意力最高1.27倍、端到端解码最高1.19倍。</li>
+<li>稀疏与序列压缩:DSA闪电索引器选top-k，复杂度O(S)降到O(k)但不减存储；CSA步幅4压缩加索引选择，HCA步幅128重度压缩后稠密注意力，滑动窗口保留近期未压缩表示；一百万上下文下DeepSeek-V4-Pro缓存约为V3.2的10%、每token计算约27%。</li>
+<li>系统级:PagedAttention块表消除碎片，分配量逼近逻辑量并支持共享块写时复制；前缀缓存与RadixAttention跨请求复用公共前缀；卸载把缓存分布到CPU、其他GPU、NVMe与远程存储，靠预取和异步传输隐藏延迟；预填充解码分离独立扩缩，传输时间约M_KV除以网络带宽；HorizonKV热工作集驻GPU、冷块INT8存NVMe，GPU常驻量由工作集而非上下文长度决定，总量仍随序列线性增长。</li>
+</ul>
+<h2>局限</h2>
+<p>综述性质，各方法数字来自不同模型、硬件与实验设置，不能直接横向比较；SealKV、KVSeal、Healing、HorizonKV等2026年新工作多为作者自报或实验项目，独立验证有限；架构类方法需训练适配，不能直接套到已有模型。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>先拆公式因子再选方法:头数、维度、层数、字节数、序列长度、分配、驻留、流量各对应一类优化。</li>
+<li>评估方案先问改的是四指标中哪一个，再计入重建、索引、元数据与传输开销。</li>
+<li>压缩表示与计算核要联合设计，缓存省下的显存可能被反量化与中间张量写回吃掉。</li>
+<li>分层驻留宣称的恒定GPU显存不等于总量恒定，冷数据只是搬到更慢层级。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
