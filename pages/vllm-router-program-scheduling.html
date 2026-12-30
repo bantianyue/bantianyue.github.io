@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.378 vLLM-Router程序级调度 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.378 vLLM-Router程序级调度</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://vllm.ai/blog/2026-12-28-vllm-router-agent-aware-scheduling">https://vllm.ai/blog/2026-12-28-vllm-router-agent-aware-scheduling</a></div>
+<h1>No.378 vLLM-Router把调度单位从请求升到多轮程序:95%前缀命中仍排队20秒,首token快5.58秒</h1>
+<ul>
+<li>原文链接：https://vllm.ai/blog/2026-12-28-vllm-router-agent-aware-scheduling</li>
+<li>收藏日期：2026-12-30</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、推理可观测</li>
+<li>一句话要点：一致性哈希把多轮会话钉在同一副本，95%前缀命中仍排队19.58秒；vLLM-Router以Program ID跨轮共享准入、Progress-TTL决定保留、KV感知均衡比较剩余工作，128会话首token快5.58秒。</li>
+</ul>
+<h2>为什么值得读</h2>
+<p>Agent负载的调度矛盾被量化得很透：52.5%连续请求对共享超过12.8万token、共享外中位只多1600 token，钉副本命中也排队、轮转又把未匹配从3.1%提到11.2%。程序级准入加间隙分布保留是把调度时间维度补上的完整方案，同置与分离两种部署都有对照数据。</p>
+<h2>核心结论</h2>
+<ul>
+<li>问题：H20-3e C128同置命中率约95%，0.1.15引擎队列平均19.58秒；轮间间隙79.3%不超过10秒，超过一分钟的12.3%占轮间总时间89.2%。</li>
+<li>准入：Program ID跨轮共享准入，首轮查本轮KV并按剩余轮数乘每轮增量预留增长空间；Progress-TTL对间隙拟合对数正态，预期净收益等于按时到达概率乘重算时间减平均保留时间，默认最高保留10秒。</li>
+<li>均衡：ZeroMQ订阅KV事件维护前缀索引，分层缓存折减搬运成本，混合注意力取各缓存组都能恢复的最长前缀；同置按剩余预填充乘预计请求数打分，分离时D绑定不变、每轮重选P，短后缀可旁路P在D本地预填充。</li>
+<li>分词：L1缓存复用到已验证分词边界的最长前缀，前端中位时间58到70毫秒降到3.2到3.5毫秒；C128一小时复用约7.04亿token分词。</li>
+<li>结果：同置C128平均TTFT 15.65秒、低26.26%，引擎队列降到8.52秒加网关5.63秒，总排队少约28%，吞吐基本不变；分离C128吞吐每秒2275 token，P队列差从29.22降到9.33个请求。</li>
+</ul>
+<h2>局限</h2>
+<ul>
+<li>完整配置对比，协议、分词缓存与调度策略同时变化，不能隔离单功能贡献；每数据点单次回放。</li>
+<li>C128同置TPOT最高，首token省5.58秒、其余token多花4.37秒，端到端只净省1.21秒；网关等待把部分队列搬回网关。</li>
+</ul>
+<h2>可复用的点</h2>
+<ul>
+<li>多轮负载先测共享前缀分布与轮间间隙分布，再定亲和与保留策略；命中率不是目标，首token等待分布才是。</li>
+<li>准入预留要含上下文增长而非只算本轮，否则后续轮次在原副本上争容量淘汰KV。</li>
+<li>分离部署中D绑定保KV、P每轮重选，是把亲和与均衡拆到不同阶段的通用形态。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
