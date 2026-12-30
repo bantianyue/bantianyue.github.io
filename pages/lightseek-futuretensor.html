@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.386 FutureTensor替代Safetensors:32卡加载1.56TB Kimi权重,362秒降到14.22秒快25.49倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.386 FutureTensor替代Safetensors:32卡加载1.56TB Kimi权重,362秒降到14.22秒快25.49倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://lightseek.org/blog/lightseek-futuretensor.html">https://lightseek.org/blog/lightseek-futuretensor.html</a></div>
+<h1>No.386 FutureTensor替代Safetensors:32卡加载1.56TB Kimi权重,362秒降到14.22秒快25.49倍</h1>
+<ul>
+<li>原文链接：https://lightseek.org/blog/lightseek-futuretensor.html</li>
+<li>收藏日期：2026-12-30</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、训练核心流程</li>
+</ul>
+<h2>一句话要点</h2>
+<p>FutureTensor把检查点读取分摊到多张GPU之间并跨重启复用,每个字节范围只由一个rank读取再经NVLink环转送全部接收方,主机内存Mooncake Store让后续启动跳过NFS;32张GB300加载1.56 TB Kimi K3.1 Pro MXFP4权重,Safetensors 362.55秒,io_uring版23.60秒,热Mooncake版14.22秒,最高快25.49倍。</p>
+<h2>为什么值得读</h2>
+<p>权重加载是推理引擎重启与智能体实验循环的固定税。这篇给出完整的分布式加载设计:字节范围规划、单读取方加环转送、背压预留破等待循环、批交付跟上RDMA,以及跨重启复用的摊销账,数字在8到48张GPU五种并行布局上实测。</p>
+<h2>核心结论</h2>
+<ul>
+<li>背景:TokenSpeed调优循环改一行核就要重启并从共享VAST NFS重载1.56 TB、96个文件的Kimi K3.1 Pro MXFP4权重,Safetensors在32卡上超过六分钟。</li>
+<li>GB300 NVL72拓扑:18个计算托盘各四张GPU,NVLink连通72卡;每托盘VAST NFSv3挂载16条RDMA连接,RoCE经mlx5_5的50 GB/s端口;每托盘四个100 GB/s InfiniBand端口可从主机内存取权重。加载器C++23重写,保留原始文件与safe_open接口。</li>
+<li>两条路径:--load-format futuretensor经io_uring异步读NFS;--load-format mooncake先把检查点预载进Mooncake Store,后续启动经InfiniBand取权重跳过NFS。两条路径在主机缓冲区汇合,拷贝到GPU后用NCCL经NVLink转送。一个Python轮子同支持NCCL与RCCL,多GPU加载需主机远程内存访问与对称窗口。</li>
+<li>同伴传输占大头:首次48 GPU Mooncake运行rank 0从Store读22.38 GB、从同伴收1,538.86 GB,把同伴传输算作Store读取会高估RDMA吞吐。</li>
+<li>读取分配:每个rank声明所需张量,映射到文件字节范围找重叠;分布式时各rank构建同一份范围到接收方映射,rank 0按大小平衡读取并交错文件,空闲读取方可认领他人清单中无人认领且自己需要的范围。mmap后端单rank且文件在tmpfs/ramfs、页面可注册时可直拷GPU跳过暂存。</li>
+<li>共享读取:四张GPU需要同样四个范围时各读一个沿环转送,一次读取供齐全部接收方,思路借自InstantTensor。</li>
+<li>背压:设备管理器优先等待中的同伴于本地拷贝,接受传输前预留空间;每张GPU留出最大条目空间,只有从最后一个rank跨到第一个rank的传输能用,这类传输只朝更高rank移动无法成环,打破缓冲区全满的循环等待。</li>
+<li>跟上RDMA:全部rank请求相同完整张量时GPU缓冲区可扩到32 GiB重叠两轮Mooncake读取,48 rank配置每rank用30.3 GiB;同文件相邻张量布局兼容且接收方一致时合并;Mooncake就绪条目分批交付Python,每批同步一次不等填满。</li>
+<li>基准:GB300上五种InferenceX AgentX解码布局(8卡DCP8、16卡DP16/EP16、24卡DP24/EP24、32卡DP32/EP32、48卡DP12/DCP4/EP48),只加载MXFP4目标模型;计最慢rank的weights.target跨度含构建、读取、拷贝、后处理,不含CUDA图捕获与服务就绪;丢最慢一次余下两次平均,加速比不含Store预载。</li>
+<li>结果:五种布局FutureTensor读同一NFS也更快,热Store再降;32卡最大加速,Safetensors 362.55秒、io_uring 23.60秒、热Mooncake 14.22秒,25.49倍;1,152次逐rank抽样校验全一致。</li>
+<li>摊销:32卡热加载比io_uring省9.38秒,17次加载收回154.5秒预载;48卡估算12次,计入Store重建后34.07秒一次则36次。Store生命周期绑Slurm作业,rank 0发布文件范围到Store键的清单,编辑后只重启TokenSpeed。</li>
+</ul>
+<h2>局限</h2>
+<p>数字来自单个GB300 NVL72机柜与VAST NFS加Mooncake的特定拓扑,换存储与网络需复测;8 GPU测试与机柜共享且Store主机与TokenSpeed共置,干扰口径与其余布局不同;加速比不含预载与服务就绪,重启少的场景收益要按摊销账折算。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>分布式加载先做字节范围规划找重叠,每个范围单读取方加环转送,把存储读放大降到一份。</li>
+<li>背压预留一块只给跨环传输的空间,用方向性保证无环等待,是环形转送防死锁的通用手法。</li>
+<li>空闲读取方认领他人范围做负载均衡,配合按大小分配与文件交错,避免慢文件拖住整组。</li>
+<li>跨重启复用要算摊销:预载成本除以每次省时得回本次数,再决定直读还是热Store。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
