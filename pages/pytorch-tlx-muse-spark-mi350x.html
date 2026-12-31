@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.389 PyTorch在AMD MI350X上用TLX核加速Muse Spark Open解码:TPOT降19%到61% · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.389 PyTorch在AMD MI350X上用TLX核加速Muse Spark Open解码:TPOT降19%到61%</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://pytorch.org/blog/faster-muse-spark-open-decoding-on-amd-mi350x-with-tlx-kernels/">https://pytorch.org/blog/faster-muse-spark-open-decoding-on-amd-mi350x-with-tlx-kernels/</a></div>
+<h1>No.389 PyTorch在AMD MI350X上用TLX核加速Muse Spark Open解码:TPOT降19%到61%</h1>
+<ul>
+<li>原文链接：https://pytorch.org/blog/faster-muse-spark-open-decoding-on-amd-mi350x-with-tlx-kernels/</li>
+<li>收藏日期：2026-12-31</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、并行策略（推理）、MoE 架构</li>
+</ul>
+<h2>一句话要点</h2>
+<p>8 张 AMD MI350X（TP8/EP8）上，Muse Spark Open（816B 参数、每 token 约激活 42B）的 MXFP4 检查点在 SGLang 1.0.0 中把多数 GPU 核换成 TLX 核后，批次 1 到 64 的 TPOT 降低 19% 到 61%（批次 1 从 9.34 降到 3.59 毫秒，批次 64 从 25.38 降到 20.47 毫秒），每 GPU 输出吞吐升到 1.26 到 2.6 倍，五项精度基准的配对差 95% 区间都包含零；代价是权重升到每 GPU 186.5 GB（原版 87.4 GB），KV 缓存池从 1920 万缩到 310 万 token。</p>
+<h2>为什么值得读</h2>
+<p>小批次 MoE 解码的完整拆账样本：批次 16 的 5.82 毫秒节省按工作均衡约 38%、带宽与 CU 利用约 32%、融合减启动约 30% 归因，并给出每一步的端到端 TPOT 阶梯（16.19 到 15.60 到 13.39 到 11.78 到 11.53 到 10.37 毫秒），可以看清专家并行抽签、4 到 6 微秒小核启动、层边界 11 次启动各自值多少。</p>
+<h2>核心结论</h2>
+<ul>
+<li>张量并行专家：每张 GPU 持有每个专家中间列与输出列的八分之一，tpmoe_mxfp4 一次常驻启动跑完 MXFP4 量化、两个专家 GEMM、中间结果 all-gather、逐专家归一化与加权和、去池化切片、all-reduce 与下一层归一化边界；每卡为每个 token 做等量工作，不再等抽到最多专家的 GPU。连同 MoE 前端，批次 16 的 TPOT 从 15.60 降到 13.39 毫秒。</li>
+<li>注意力：FP8 K/V 经 LDS 后升精度，KV 分块 LDS 占用减半；TP8 下每卡只有 2 个 KV 头，split-KV 计划填满 256 个 CU；直接采用 int64 序列长度省掉转换核，输出 RMSNorm 乘 sigmoid 门在 split-K 归约中逐位相同施加。批次 16 注意力每步 2.51 降到 0.89 毫秒，TPOT 13.39 降到 11.78 毫秒。</li>
+<li>稠密 GEMM：1 到 64 行瘦 GEMM 受 BF16 权重读取限制，下限为权重字节除以 5.41 TB/s 实测 HBM 读带宽；小行数用非拆分寄存器核流经 L2 不保留，大行数 split-K 以 512 到 1,152 个程序覆盖 256 个 CU、FP32 部分和固定顺序累加。TPOT 批次 16 从 11.78 降到 11.53 毫秒。</li>
+<li>层边界：o_proj、all-reduce、边界归一化、池化器、路由器、top-8 与专家排序 11 次启动融合成每层一次常驻启动，池化器与路由器只算本卡份额；该阶段批次 16 每步 4.34 降到 2.01 毫秒，TPOT 11.53 降到 10.37 毫秒。all-reduce 钉住布局，每条 lane 从八张 GPU 加载相同 16 字节切片，FP32 按 rank 顺序相加、一次舍入到 BF16，全部路径逐位相同。</li>
+<li>解码单核：批次 1 到 8 时第 1 到 60 层每层一次常驻启动，256 个程序各占一个 CU 整层常驻，静态计划排阶段，权重加载在输入到达前发出；阶段经带逐启动标签的 8 字节邮箱传值，值自身即就绪标志，无栅栏、无清零、无主机状态。批次 1 的 TPOT 从 5.33 降到 3.59 毫秒（再降 33%），批次 8 从 8.11 降到 7.29 毫秒。批次 4 一层 71 微秒中注意力与路由占前 36 微秒、专家 GEMM 约 21 微秒、最后 14 微秒多为交换等待。</li>
+<li>模型结构约束：62 层中 46 层滑动窗口 2,048 token、16 层全局注意力，128 个查询头共享 16 个 64 宽 KV 头；每层 256 个 SwiGLU 专家取 top-8，池化器 8,192 压到 4,096、去池化恢复，逐专家 RMSNorm 在加权求和之前，部分输出必须先求和再归一化；第 1 到 60 层路由专家 MXFP4（E2M1、每 32 个一个 E8M0 缩放），其余 BF16，专家激活 A4W4。</li>
+</ul>
+<h2>局限</h2>
+<p>内存代价大：张量并行专家副本加单核参考集成保留原专家，权重每 GPU 186.5 GB，KV 缓存池只剩 310 万 token，长上下文与大并发容量受限。精度虽五项基准无回退，张量并行专家与单核的 FP32 部分和顺序不同，长生成可能与原版分叉。结果绑定 TLX 自带 Triton 与定制 SGLang 集成层，uTLX 插件版目前更慢，上游化未完成；MI450 移植仍是计划。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>收益归因法：每组核按主要类别归到工作均衡、带宽与 CU、融合减启动三类并报近似占比，通信重叠不单独计，避免重复记账。</li>
+<li>专家并行改张量并行的判据：小批次下抽签不均主导时，用每卡存专家切片换等量工作，同时明算权重与 KV 池的内存交换。</li>
+<li>带标签邮箱传值：值与逐启动标签打包进一次 8 字节存储自带就绪标志，省栅栏与清零，适用于常驻单核的阶段流水。</li>
+<li>确定性跨卡求和：钉住布局让每条 lane 持有全部 rank 的同一片，固定顺序 FP32 累加加一次舍入，全部路径逐位一致。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
