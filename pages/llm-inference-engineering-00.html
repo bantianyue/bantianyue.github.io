@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.390 LLM推理工程00:从API网关到GPU调度,一次请求跨三层调度 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.390 LLM推理工程00:从API网关到GPU调度,一次请求跨三层调度</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://x.com/a1chzt/status/2138227556671435140">https://x.com/a1chzt/status/2138227556671435140</a></div>
+<h1>No.390 LLM推理工程00:从API网关到GPU调度,一次请求跨三层调度</h1>
+<ul>
+<li>原文链接：https://x.com/a1chzt/status/2138227556671435140</li>
+<li>收藏日期：2026-12-31</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、推理可观测</li>
+</ul>
+<h2>一句话要点</h2>
+<p>一条推理请求跨三层调度：集群放副本、路由器选副本、引擎每步组批次并分配 KV；生成 1,000 个 token 的请求路由器只选一次，引擎要调度 1 步预填充加 999 步解码。网关须按 token 量与并发限流（同为 60 请求/分钟，输入量可差 40 倍），路由器把缓存收益与排队放进同一单位比较（省 80 ms 预填充最多抵 80 ms 额外等待），准入上限由 KV 容量决定（81,920 块、每请求最多 768 块时最多准入 106 个完整长度请求），性能要用达标请求数即有效吞吐衡量（吞吐高 20% 的配置达标请求反而更少，每达标请求成本升约 5.6%）。</p>
+<h2>为什么值得读</h2>
+<p>把推理服务拆成状态归属问题：连接关闭、执行停止、用量结算三件事分开，计费幂等、执行去重、可恢复交付各需一份状态。每个判断都配可复算的算例，路由、批处理策略、准入与指标口径可以直接搬到容量规划与服务目标设计。</p>
+<h2>核心结论</h2>
+<ul>
+<li>网关：RPM 数作业、TPM 数页数，60 请求/分钟乘每请求 200 与 8,000 个输入 token 分别是 12,000 与 480,000 输入 token/分钟。并发用 Little 定律估计，请求速率、token 预算、并发分开跟踪，准入预留配额、按实际扣减、结束释放余额。</li>
+<li>路由器：队列长度、空闲 KV、前缀复用三个信号。副本 A 排队 30 ms 加预填充 12 ms 合计 42 ms，冷缓存 B 为 5 加 92 等于 97 ms；A 排队升到 140 ms 后合计 152 ms，B 以 55 ms 胜出。缓存省 80 ms 预填充，最多抵 80 ms 额外等待。</li>
+<li>引擎：解码每请求每步一个位置、受内存带宽限制，预填充多位置并行、受算力限制。连续批处理每步换成员，分块预填充把 8,192 token 摊成四块 2,048，但整批仍需 token 预算；预填充与解码分离换来 KV 传输与跨节点调度成本。</li>
+<li>批处理策略算例：静态批处理 C 节奏最稳（10 ms 间隔）但 D 首 token 等 70 ms、两者 90 ms 完成；连续分步 D 首 token 30 ms、C 最长间隔 42 ms、74 ms 完成；混合步两者 34 ms 输出、68 ms 完成。选择取决于承诺保护哪种延迟。</li>
+<li>集群与请求调度：四主机八副本失去一台主机剩六个，120 QPS 不变时每副本从 15 升到 20 QPS，负载升约 33%。四路由器各持六个发往 A 的许可，负载倾斜时只用掉 24 个中的 18 个，本地配额会闲置容量；窗口分发上限也不限制并发。</li>
+<li>准入：25 GiB KV、每位置 20 KiB、每块 16 位置共 81,920 块；115 个 8,192 token 提示占 58,880 块，全部长到 4,096 输出需 88,320 块，超 6,400 块。按最大长度预留准入 106 个、排队九个，提示 512 块实分配加 256 块账本预留，结束释放余额；槽位从 128 提到 160 不改变 KV 缺口。</li>
+<li>指标：TTFT 200 ms、token 间隔 20/60/10 ms、TPOT 平均 30 ms 掩盖 60 ms 停顿，交互负载看间隔分布 p95/p99；引擎与客户端交付保留两条时间线。有效吞吐按达标请求计，配置 B 吞吐 12 请求/秒高于 A 的 10，达标却 90 比 95，每达标请求成本约 0.111 元比 0.105 元。</li>
+</ul>
+<h2>分节要点</h2>
+<ul>
+<li>流式与计费：SSE 一个事件可带多 token；跨网关重试算例生成 8、客户端收到 6、计费 4，账本防重复收费但第二次运行仍耗 GPU。</li>
+<li>容量规划要覆盖替换副本预热期，已分配 GPU、已启动副本、已预热可接流量副本分开计数。</li>
+<li>106 个请求上限只描述 KV 驻留，延迟目标下能跑多少并发要靠负载测试。</li>
+</ul>
+<h2>局限</h2>
+<p>全部数字是算例与仿真，不是实测；没有给出具体模型、硬件与引擎配置下的真实延迟分布。系列第 00 篇只到调度层，引擎内部、KV 管理与核函数在后续篇目。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>把缓存收益与排队换算到同一单位再做路由决策，并写清估计依赖哪些状态。</li>
+<li>准入按最大输出长度预留、账本预留与物理分配分离，防同一空间承诺两次。</li>
+<li>吞吐与有效吞吐、每达标请求成本一起报，配置比较固定请求构成与测量窗口。</li>
+<li>状态归属清单：每个接口写清状态归谁、谁能更新、什么算完成。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
