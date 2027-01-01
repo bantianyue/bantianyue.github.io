@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.393 GQA头打包对付页大小为1的FP8缓存 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.393 GQA头打包对付页大小为1的FP8缓存</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://halleywiki.com/blog/machine-learning/gpu-kernel-engineering/gqa-head-packing-and-a-paged-fp8-cache-with-page-size-one/">https://halleywiki.com/blog/machine-learning/gpu-kernel-engineering/gqa-head-packing-and-a-paged-fp8-cache-with-page-size-one/</a></div>
+<h1>No.393 GQA头打包对付页大小为1的FP8缓存:SGLang一次读256字节喂16个查询头</h1>
+<ul>
+<li>原文链接：https://halleywiki.com/blog/machine-learning/gpu-kernel-engineering/gqa-head-packing-and-a-paged-fp8-cache-with-page-size-one/</li>
+<li>收藏日期：2027-01-01</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、并行策略（推理）</li>
+</ul>
+<h2>一句话要点</h2>
+<p>TP8 下每卡 16 个查询头、2 个 KV 头，组大小 8：一个 token 的键行与值行各 128 字节，读一次 256 字节服务全部 16 个查询头。头打包把行重标记为 8 乘 token 加头，8-token 验证块恰好填满 wgmma 的 64 行；页大小 1 时每行仍完整，散布只花指针不花带宽，batch 32 全层读缓存 136.5 微秒对逐头读的 1092 微秒。</p>
+<h2>为什么值得读</h2>
+<p>把 GQA 共享、wgmma 64 行形状与分页缓存页大小三件事算成一笔账：共享读 655 MB 对逐头 5243 MB，L2 约 50 MB 吸收不了重复；行宽 128 字节决定页大小 1 只花指针，判据是每 GPU 的 KV 头数乘头维度乘字节数；原版 FA3 在页 64 时同样走 cp.async，页大小 1 没有把基线推上慢路。</p>
+<h2>核心结论</h2>
+<ul>
+<li>头打包：打包行等于 8 乘 token 加头，掩码比较键位置与行除以 8 向下取整；8-token 验证块乘 8 头恰好 64 行，单 token 解码用 8 行，填充的 42.4 微秒 FP8 数学藏在 136.5 微秒读缓存之后。转置操作数可去填充，但 P 须先写共享内存，无实测。</li>
+<li>页大小 1：128 字节行是四个完整 32 字节事务，零字节浪费；代价是每行查表与 64 位指针、cp.async 代替 TMA、局部性失效。页表每 token 4 字节，batch 32 全层 10.24 MB，多 1.6% 字节。</li>
+<li>原版 FA3：四线程协作一个 64 字节行，warp shuffle 分摊指针运算；TMA 规则要求页大小被键分块整除且打包行多于一个分块，64 乘 128 分块下 8 乘 8 不多于 64，页 64 也走 cp.async；一次一个 KV 头，查表重复。</li>
+<li>双头同块：查表 256 降 128，每请求一个任务；合并相邻行在随机排列下平均只有 1.15 对相邻；按物理序读键距仍约 34 行；先打包连续缓冲流量变三倍，只在预填充多分块扫同一组键时划算。</li>
+<li>在途字节：每 SM 带宽份额每纳秒 36.4 字节，单头 16 KB 分块只撑 450 纳秒延迟，双头 32 KB 撑 901 纳秒；227 KB 共享内存装六七个双头分块，滑窗层每块可先发整份 64 KB 份额，加载给专属 warp。</li>
+</ul>
+<h2>局限</h2>
+<p>时间均为推导下界而非实测，两个脚本在 CPU 上运行；转置操作数与双头同块聚集代码未经实测验证；局部性损失无剖析数字；结论绑定该模型的行宽与组大小，换模型须重算。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>行宽判据：KV 头数乘头维度乘字节数决定散布代价，128 字节花指针，远低于 32 字节花带宽。</li>
+<li>掩码粒度跟随打包：因果性属于 token 不属于打包行，只测解码暴露不了验证块掩码错误。</li>
+<li>Little 定律定预取深度：在途字节等于带宽份额乘延迟，分块大小直接换算可容忍延迟上限。</li>
+<li>键序免费：掩码用真实位置时注意力与键到达顺序无关，排序与分段加载的自由度由此而来。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
