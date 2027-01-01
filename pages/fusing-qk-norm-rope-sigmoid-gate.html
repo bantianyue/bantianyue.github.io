@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.394 把QK-Norm,RoPE与Sigmoid门融进注意力核 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.394 把QK-Norm,RoPE与Sigmoid门融进注意力核</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://halleywiki.com/blog/machine-learning/gpu-kernel-engineering/fusing-qk-norm-rope-and-the-sigmoid-gate-into-attention/">https://halleywiki.com/blog/machine-learning/gpu-kernel-engineering/fusing-qk-norm-rope-and-the-sigmoid-gate-into-attention/</a></div>
+<h1>No.394 把QK-Norm,RoPE与Sigmoid门融进注意力核:SGLang七次启动压成一次</h1>
+<ul>
+<li>原文链接：https://halleywiki.com/blog/machine-learning/gpu-kernel-engineering/fusing-qk-norm-rope-and-the-sigmoid-gate-into-attention/</li>
+<li>收藏日期：2027-01-01</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、并行策略（推理）</li>
+</ul>
+<h2>一句话要点</h2>
+<p>SGLang 注意力步至少七次启动，只一次是注意力：中间结果 5632 字节的带宽账只有 0.6 微秒，贵的是启动本身，按每次 1 微秒估算去掉六次省每步 372 微秒约 10%。融合合法位置由循环决定：序章藏进首批键加载，新键从寄存器进最后分块避竞态；尾章顺序固定为合并、归一化、门，行和除法被输出归一化消掉。</p>
+<h2>为什么值得读</h2>
+<p>小操作融合的完整合法性分析：每个操作在循环哪一侧合法、顺序错一位误差从 6% 级跳到 50% 至 84%；现成 FusedQKNorm 的 kv_store 暗门（scale 必须为 1、跳过行 0）；同启动内写后读竞态的寄存器直通修复；输出归一化消行和的代数。</p>
+<h2>核心结论</h2>
+<ul>
+<li>账本：每 token 行 4608 字节（q 1024、k 128、v 128、gate 1024 个数），中间结果写 5632 字节再读回，最大步 2.88 MB 值 0.6 微秒；单请求滑窗下界 0.1 微秒，剩一次启动几乎等于整个下界 73.4 微秒每步。</li>
+<li>序章：q 归一化标量可折进 softmax 乘子，但 q 进 FP8 时先归一化保条目不超过 8；k 必须归一化、旋转、舍入后落缓存；RoPE 核内算 32 对正余弦去依赖查表（512 MiB 表每 token 用 256 字节），位置永不过 BF16，80000 处间隔 512 让旋转误差达 90%；直达 FP8 与链式舍入误差 2.65% 对 2.67%。</li>
+<li>竞态：循环只限旧行，新键从寄存器进最后分块；滑窗解码 2047 旧键加 1 新键恰 32 分块，验证 2055 键需第 33 分块。输掉竞态 8-token 滑窗误差 50.1%，单 token 全层可低到 0.01%。</li>
+<li>尾章：部分和长度携带注意力份额，逐块归一化误差 81.3%（全层 42.6%），先门后归一化 84.1%，顺序固定合并、归一化、门；归一化消行和 Z，删除法误差 0.008%，脚本验证合并后归一化误差 5.1e-06 对逐块归一化 0.92；gate 套错头误差 50.5% 且形状尺度都对。</li>
+<li>不融合的情形：循环占主导（32 请求全层下界 126.4 微秒）、寄存器溢出进热循环、投影邻居是更好宿主。</li>
+</ul>
+<h2>局限</h2>
+<p>时间是推导或假设（单次启动 1 微秒为假设），误差来自 CPU 参考实现小变体、每情形五个随机输入；完整融合核为结构示意，未给出实测加速；结论绑定该模型的头数、窗口与门控结构。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>合法位置判据：循环前操作藏进加载、循环后操作骑合并点、热循环不放小操作。</li>
+<li>借用操作先读假设：scale 与保留槽位这类环境假设在服务成立、换环境即活行 bug。</li>
+<li>竞态逼现形：单 token 误差可藏到 0.01%，用 8-token 形状测试写后读。</li>
+<li>归一化消常数：输出端有 RMS 归一化时，行和与整行常数因子都可删，省一次归约与除法。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
