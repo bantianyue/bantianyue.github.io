@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.392 Octave KV 3-bit KV缓存上MI355X:vLLM长上下文容量涨2.2倍 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.392 Octave KV 3-bit KV缓存上MI355X:vLLM长上下文容量涨2.2倍</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://rocm.blogs.amd.com/software-tools-optimization/di-octavekv-mi355x/README.html">https://rocm.blogs.amd.com/software-tools-optimization/di-octavekv-mi355x/README.html</a></div>
+<h1>No.392 Octave KV 3-bit KV缓存上MI355X:vLLM长上下文容量涨2.2倍</h1>
+<ul>
+<li>原文链接：https://rocm.blogs.amd.com/software-tools-optimization/di-octavekv-mi355x/README.html</li>
+<li>收藏日期：2027-01-01</li>
+<li>星级：4⭐</li>
+<li>主题：并行策略（推理）</li>
+<li>标签：并行策略（推理）、Kernel 优化、MoE 架构</li>
+</ul>
+<h2>一句话要点</h2>
+<p>Octave KV 把每个 token 的 KV 条目旋转后存成 3 比特码：GLM-5.3 与 Kimi-K3.1 每 token 从 656 字节降到 276 字节，MiniMax-M3 每 KV 头从 256 字节降到 112 字节。MI355X 上 1P1D 分离式部署，解码节点 KV 容量涨到原版的 1.57 到 2.2 倍，GSM8K 相差不到一个百分点，967k 针测试 100%；原版 KV 装满的区间 AgentX 吞吐最高提高 76%。</p>
+<h2>为什么值得读</h2>
+<p>KV 压缩从格式到传输的完整落地：旋转摊平离群值加 Lloyd-Max 3 比特码加每 64 维 fp16 scale，MLA 旋转折进 W_UK 与 W_UV 省逆变换；预填充 TP8 连续块与解码 DCP8 交错布局对不上，靠 MoRI-IO 把 276 字节定长行拆成 token 段直写归属 rank，索引器缓存整块搬运反过来决定 DCP 交错参数。</p>
+<h2>核心结论</h2>
+<ul>
+<li>格式：octave3_mla 存 512 维潜向量 3 比特码 192 字节加 scale 16 字节，64 维 rope 保持 fp8 加 fp32 scale 共 68 字节，合计 276 字节；octave_k3v3 每 KV 头 112 字节。索引器缓存、MiniMax-M3 三个稠密层、Kimi-K3.1 线性注意力状态保持原版，端到端容量收益 1.57 到 2.2 倍小于字节比。</li>
+<li>容量：GLM-5.3 解码 KV 从 21.5M 涨到 47.7M token，Kimi-K3.1 从 20.9M 到 36.9M，MiniMax-M3 从 8.77M 到 13.75M。不用 DCP 时 TP8 的 GLM-5.3 节点只有约 2.7M token，DCP8 抬到 21.5M。</li>
+<li>精度：GSM8K 5-shot GLM-5.3 为 0.917 对 0.911（7 次均值），MiniMax-M3 为 0.863 对 0.869（3 次均值）；针测试两种格式均 100%，GLM-5.3 与 Kimi-K3.1 到 967k，MiniMax-M3 到 508k。问题放干草堆之后，块稀疏模型的表观针检索失败消失。</li>
+<li>吞吐：低并发两组相差约 1% 以内；原版池装满后 GLM-5.3 在 256k、64 用户为 971 对 1714 token/s/GPU（+76%），中位 TTFT 292 秒降到 128 秒；Kimi-K3.1 在 512k、32 用户 +29%，MiniMax-M3 在 256k、128 用户 +59%。</li>
+<li>不划算区间：MiniMax-M3 32 用户慢约 10%（Triton 解码路径不如原版 AITER），64 用户打平；Kimi-K3.1 在 256k、64 用户受单个预填充节点限制两组打平；4 个 KV 头把 MiniMax-M3 的 DCP 上限压到 2。</li>
+</ul>
+<h2>局限</h2>
+<p>精度只测 GSM8K 与针检索，MiniMax-M3 上限 524k、测到 508k，其他任务未评估；每种配置测量次数少，Kimi-K3.1 与 MiniMax-M3 多数单元为单次 900 秒测量；MiniMax-M3 低负载解码核慢约 10%，补齐前低并发部署不划算。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>容量墙判据：先看目标负载下原版 KV 池是否装满，装满才有 19% 到 76% 的吞吐差距，墙内侧压缩只加风险。</li>
+<li>定长打包行加 token 段路由：固定字节行让分离式传输可按段拆分直写归属 rank，布局不一致不再需要整块拷贝。</li>
+<li>旋转折进权重：正交旋转与 MLA 值即潜向量的结构叠加，解码免逆旋转，量化误差不进注意力输出路径的额外变换。</li>
+<li>针测试问题后置：块稀疏注意力不必回访首块，指令放开头会系统性低估检索精度。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
