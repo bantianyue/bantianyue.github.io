@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>No.391 500个agent共用40张评测卡:单层评测占卡572秒降到27秒,热替换让引擎3小时测22次 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>No.391 500个agent共用40张评测卡:单层评测占卡572秒降到27秒,热替换让引擎3小时测22次</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://jinweiyao.me/blog/infra-for-infra-rsi/?lang=en">https://jinweiyao.me/blog/infra-for-infra-rsi/?lang=en</a></div>
+<h1>No.391 500个agent共用40张评测卡:单层评测占卡572秒降到27秒,热替换让引擎3小时测22次</h1>
+<ul>
+<li>原文链接：https://jinweiyao.me/blog/infra-for-infra-rsi/?lang=en</li>
+<li>收藏日期：2027-01-01</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、AI Agent、推理可观测</li>
+</ul>
+<h2>一句话要点</h2>
+<p>500 个 agent 优化运行自身模型的 SGLang monokernel，评测池只有 40 张卡（5 台八卡节点，16 对 GPU 做 kernel 请求、2 对配对评测、2 对常驻引擎）。单层 Full 评测的双卡占用中位数从 20 个 agent 试跑时的 572 秒降到 500 个 agent 时的 27 秒（kernel 本身只跑约 35 毫秒），靠先编译再占卡、按内容缓存、校验与进程启动重叠；整模型评测靠常驻引擎热替换 model.forward 并重新捕获计算图，TP2 已融合生产配置的测量周期从 252 秒降到 20 秒，3 小时端到端评测从 7 次增至 22 次。</p>
+<h2>为什么值得读</h2>
+<p>把 agent 优化 kernel 的评测瓶颈拆到占卡时间这一可测指标上：反馈延迟与占卡时间分开，编译、来源追踪、校验、进程启动逐项量化并移出或重叠。五条准则（分级评测、资源分离、重叠执行、常驻复用、测量隔离）配三轮同硬件实验与 A/A 噪声对照，结论可直接迁移到任何共享 GPU 评测池。</p>
+<h2>核心结论</h2>
+<ul>
+<li>分级评测：K-node 在 TP2 双卡上测一个完整解码层（8 个 shape，Quick 各测一次、Full 测三对、Pair 与最新 main 配对），入围后 E-node 在常驻 SGLang 引擎里测整模型 decode，合并门槛端到端回退不超过 1%。100 个 agent 实验整层加速几何平均 1.352×，45 个补丁合入主线。</li>
+<li>先编好再占卡：36 个 CPU worker 编译、20 个双卡 worker 评测。精简源码记录（237 到 183 秒）、按内容缓存编译产物（到 79.5 秒）、复用来源检查（到 19 秒）三步省 218 秒；同一批请求累计少占双卡 267 秒，结论全部一致。</li>
+<li>占卡构成：200 个 agent 轮 1,563 次新代码 Quick 中，启动 rank 中位数 7.7 秒、准备被测层 3.8 秒，合计占各阶段中位数之和 17.2 秒的三分之二。</li>
+<li>重叠执行：评测 A 时编译 B；oracle 生成输入与校验输出同 rank 启动重叠，但计时前必须等校验结束。修复预编译遗漏、每卡一个 oracle、校验与启动重叠三项组合让 Full 加速 2.44 倍，A/A 噪声未增大。</li>
+<li>引擎热替换：权重常驻，进程内换入可信候选 model.forward，清空 KV 缓存并重新捕获 decode 与 target-verify 计算图，prefill 走 eager。单次替换或恢复 4.2 到 4.7 秒。TP2 分开、TP2 融合、TP4 融合的周期加速分别为 9.5、12.6、19.1 倍。</li>
+<li>测量隔离：进程复用与配对输入让 A/A 置信区间变宽、一个 shape 偏移 2.3%，默认关闭；过早启动下一轮让两边慢 0.5% 到 1.3%。局部 1.04 到 1.07× 的加速到端到端只剩 0.995 到 1.008×。</li>
+<li>三轮同池实验：100 到 200 个 agent 时 Full 中位数 77 到 26 秒、等卡 P90 90.3 到 4.6 秒、占用率 67.3% 到 41.7%；200 到 500 时三类评测中位数最多差 1 秒，每小时上卡 1,332 到 2,091 次，等卡 P90 升到 16.5 秒，新增请求几乎全是 Quick 与 Profile。</li>
+</ul>
+<h2>分节要点</h2>
+<ul>
+<li>队列优先集成任务、其余 agent 轮流；无效请求上卡前拒绝，设备出错隔离可疑卡，热替换只接受信任检查过的代码。</li>
+<li>从常驻父进程 fork 评测进程的单卡实验中，Quick 与 Profile 占卡分别减少 22% 和 40%。</li>
+<li>500 个 agent 轮 main 相对起点只提升 0.18%，在噪声内；两次实验基线不同，不能据此判断 agent 数量本身的收益。下一步记录提交到反馈延迟、被取代候选数与固定基线主线性能。</li>
+</ul>
+<h2>局限</h2>
+<p>单层评测只覆盖一个解码层与 8 个 shape，引擎复测仍是合并前最后一关；三轮实验的评测设置与请求构成同时变化，100 到 200 的收益无法单独归因。热替换插件在引擎进程内执行 Python，信任边界限制了适用范围。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>占卡时间与反馈延迟分开计量，编译移出占卡区间，两个资源池独立扩容，看哪条队列增长决定补哪边。</li>
+<li>按内容缓存编译产物与来源检查，复用只限内容完全相同且已检查的代码树。</li>
+<li>校验与启动重叠、计时独占：重叠的边界由测量隔离划定，改进程生命周期必须查 A/A 与绝对耗时。</li>
+<li>常驻引擎换前向函数必须重新捕获计算图，旧图重放跑的仍是旧 kernel。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
