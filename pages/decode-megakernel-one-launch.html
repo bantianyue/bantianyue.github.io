@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>解码megakernel整层一次启动为何常不赢:PDL边界1.06微秒比核内交接还便宜 · 中文精读</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; color: #222; background: #fafafa; }
+  .nav { font-size: 13px; margin-bottom: 20px; }
+  .nav a { color: #1a56db; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .orig { font-size: 12px; color: #999; margin-bottom: 20px; }
+  .orig a { color: #1a56db; }
+  h2 { font-size: 18px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 15px; margin: 20px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.75; color: #333; }
+  p { margin: 0 0 10px; }
+  ul, ol { padding-left: 22px; margin: 6px 0 12px; }
+  code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6; }
+  th { background: #f0f4ff; }
+  blockquote { border-left: 3px solid #1a56db; margin: 10px 0; padding: 6px 14px; color: #555; background: #f7f9ff; }
+  hr { border: none; border-top: 1px solid #e5e5e5; margin: 24px 0; }
+  .foot { margin-top: 30px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="nav"><a href="index.html">← 返回预训练学习 · 资料库</a></div>
+<h1>解码megakernel整层一次启动为何常不赢:PDL边界1.06微秒比核内交接还便宜</h1>
+<div class="orig">中文精读 ｜ 原文：<a href="https://halleywiki.com/blog/machine-learning/gpu-kernel-engineering/toward-a-decode-megakernel/">https://halleywiki.com/blog/machine-learning/gpu-kernel-engineering/toward-a-decode-megakernel/</a></div>
+<h1>No.398 解码megakernel整层一次启动为何常不赢:PDL边界1.06微秒比核内交接还便宜</h1>
+<ul>
+<li>原文链接：https://halleywiki.com/blog/machine-learning/gpu-kernel-engineering/toward-a-decode-megakernel/</li>
+<li>收藏日期：2027-01-02</li>
+<li>星级：4⭐</li>
+<li>主题：Kernel 优化</li>
+<li>标签：Kernel 优化、并行策略（推理）</li>
+</ul>
+<h2>一句话要点</h2>
+<p>九核层实测 74.1 微秒、字节下限 43.0 微秒，八个启动边界共约 8.5 微秒；核内屏障 1 到 1.8 微秒、L2 交接 1.3 到 2.4 微秒，完整融合在交接 1.4 微秒时净输 2.7 微秒，实际交付的是专家与注意力各自成岛的部分 megakernel 加 PDL。</p>
+<h2>为什么值得读</h2>
+<p>用两份参赛实测给融合收益定价：启动边界不是免费午餐的反面，核内交接同样收费。接缝三形状分类可直接用于判断任何融合候选。</p>
+<h2>核心结论</h2>
+<ul>
+<li>奖品：单请求层九核 74.1 微秒、下限 43.0 微秒，PDL 已重叠 6.2 微秒；八边界每 1.06 微秒共 8.5 微秒，核间间隙只值 1.65% 得分，路由专家值 15.31%。</li>
+<li>交接价：持久链屏障 1 到 1.8 微秒，L2 交接 1.3 到 2.4 微秒；交接 1.4 微秒且无一消失净输 2.7 微秒，要赢须两条消失，1.8 微秒须四条。实测持久链慢约 5%，8 token 时快 1.17 倍。</li>
+<li>接缝三形状：同 SM 寄存器相遇、每专家独立链可融合消失；行归一化全员汇入一个，等待来自数学。</li>
+<li>资源账：一套寄存器、共享显存、簇配置覆盖所有阶段；专家核 384 线程数学线程 216 寄存器靠 warp 间交还才装进 65536 上限。</li>
+<li>交付形态：专家一次启动、注意力吞邻居、池化器与路由器共享启动快 1.57 微秒、归一化保持独立加 8 块簇部分和正 2.0%；榜单最佳 2.61 倍、约下限 1.5 倍。</li>
+</ul>
+<h2>局限</h2>
+<p>价格混合两支队伍的实测与下限模型，量级可信、精确值随形状变化。竞赛无真实 all-reduce，生产多卡场景完整 megakernel 还须纳入网络。</p>
+<h2>可复用的点</h2>
+<ul>
+<li>融合前先分类接缝形状，只融合交接能消失的。</li>
+<li>PDL 是现成的部分 megakernel，先加 PDL 再评估持久岛。</li>
+<li>盈亏平衡脚本：省启动数乘单价减保留交接数乘交接价。</li>
+<li>顺序：去冗余算子、调最大块、PDL、持久岛、最后完整融合。</li>
+</ul>
+<div class="foot">预训练学习 · 资料库 — 中文精读系列</div>
+</body>
+</html>
